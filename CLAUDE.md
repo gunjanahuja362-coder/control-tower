@@ -56,7 +56,10 @@ Python standard library only, vanilla JS, no build step.
     seed.py           invented demo data on .example domains
     ingest.py         batch run over domains.txt (for a scheduler)
     gmail_auth.py     one-time Gmail OAuth token
-    tests/test_all.py 35 tests
+    core/google.py    Google sign-in, Gmail, Calendar
+    core/runner.py    agent threads: Gmail polling, tools, CRM, live page data
+    core/agent.py     Session 4 agent (state object, tools, retry table, reply reading)
+    tests/test_all.py 42 tests
 
 API: GET /api/state (includes "run" progress and "schedule"), GET /api/daily-record.csv; POST /api/decide, /api/scrape (optional "discovered":
 candidate id), /api/discover (starts the background pipeline run; 409 if one is running), /api/contact,
@@ -173,6 +176,18 @@ Source: Session 2 deck, slide "The Evidence Map - Sprinto", and the components m
 - Live run after the push (22 Dec): 30 researched, 3 ICP-fit (Conduct, Maple, Solid), then no more
   candidates. Possibly certified: Hercules, LiteLLM, Serval. Hunter 3 of 15, no address found.
 - Plan for Sessions 4-5 and Demo Day: PROGRESS.md.
+
+## Sessions 4-5 wiring (22 Dec 2026): sign-in, Gmail, Calendar, CRM, Live page
+- core/google.py: one OAuth client for sign-in + Gmail (send, read) + Calendar. The owner's refresh token
+  is saved in meta/google at sign-in (only if the address equals GMAIL_SENDER). Sign-in gate is on when
+  GOOGLE_CLIENT_ID/SECRET and ALLOWED_EMAILS are set; AUTH=off turns it off. This replaces "no login".
+- Approving a first email sends it (Gmail, to TEST_INBOX only) and opens an agent thread (core/runner.py).
+  The runner polls each Gmail thread every POLL_SECONDS=20, feeds new replies to core/agent.py, answers in
+  the same thread (In-Reply-To), books Calendar slots (weekdays 10-18 IST, invite to TEST_INBOX),
+  logs to HubSpot when HUBSPOT_TOKEN is set (else a local "crm" record). A second reader (SECOND_MODEL,
+  or keyword rules) labels every reply: the /live disagreement graph.
+- /live: the Session 5 eight panels, refreshes every 4 s. "Feed reply" there is for rehearsal and is
+  marked "typed on this page". Free plan: the Google grant is lost on every deploy/restart: sign in again.
 
 ## Deck gaps closed (21 Dec 2026, from the Session 2 and 3 decks; Session 1 PDF could not be rendered)
 - Trigger (components map, "daily cron 8 AM weekdays"): app.py `scheduler` runs the pipeline every

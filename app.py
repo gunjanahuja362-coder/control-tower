@@ -5,6 +5,8 @@ import json
 import os
 import re
 import pathlib
+import secrets
+import html
 import sys
 import threading
 import urllib.parse
@@ -24,12 +26,12 @@ def load_env(path=ROOT / ".env"):
 
 
 load_env()
-from core import discovery, drafting, hunter, mail, metrics, scoring  # noqa: E402  (after .env)
+from core import discovery, drafting, google, hunter, mail, metrics, runner, scoring  # noqa: E402  (after .env)
 from core.scraper import domain_of  # noqa: E402
 from core.store import open_store  # noqa: E402
 
 PAGES = {"/", "/leads", "/review", "/memory", "/metrics", "/outcomes"}
-STATIC = {"/app.js": "text/javascript", "/app.css": "text/css"}
+STATIC = {"/app.js": "text/javascript", "/app.css": "text/css", "/live.js": "text/javascript"}
 LOCK = threading.Lock()  # one decision at a time: no double sends
 
 
@@ -281,6 +283,8 @@ def decide(store, b):
                   "situation": {"company": lead["company"], "segment": draft["segment"], "stage": lead.get("stage"),
                                 "trigger": draft["trigger"], "role": role, "tags": tags}})
     store.put("drafts", draft["id"], dict(draft, status=decision, subject=subject, body=body))
+    if delivery:  # the first email left (or was dry-run): the conversation becomes an agent thread
+        runner.start_thread(store, lead, dict(draft, subject=subject, body=body), delivery)
     return {"ok": True, "decision": decision, "delivery": delivery}
 
 
@@ -334,6 +338,25 @@ def post(store, path, b):
         return metrics.queue_cost(max(0, int(b.get("held", 0))))
     if path == "/api/alert":
         return {"message": mail.alert(sum(d["status"] == "pending" for d in store.all("drafts")))}
+    if path == "/api/simulate-reply":
+        text = str(b.get("text", "")).strip()
+        if not text:
+            raise Problem("Type the prospect's reply.")
+        r = runner.simulate_reply(store, str(b.get("thread", "")), text[:4000])
+        if r is None:
+            raise Problem("Thread not found.", 404)
+        return {"ok": True, "reading": r}
+    if path == "/api/poll":
+        return {"ok": True, "handled": runner.poll(store)}
+    if path == "/api/resolve":
+        th = store.get("threads", str(b.get("thread", "")))
+        if not th:
+            raise Problem("Thread not found.", 404)
+        if th.get("needs_human"):
+            th.setdefault("handoffs", []).append(th.pop("needs_human"))
+            th["log"].append({"at": runner.agent.now_ist().isoformat(), "action": "human", "detail": "marked handled by a human"})
+            store.put("threads", th["id"], th)
+        return {"ok": True}
     if path == "/api/clear-demo":
         for l in store.all("leads"):
             if l["source"] == "demo_fixture":
@@ -358,20 +381,120 @@ def allowed_hosts():
     return set(LOOPBACK) | {h.strip().lower() for h in extra if h.strip()}
 
 
+def auth_on():
+    """Google sign-in guards the dashboard once the OAuth client and ALLOWED_EMAILS are set (owner's flow,
+    22 Dec 2026). AUTH=off is the escape hatch."""
+    return google.configured() and bool(os.getenv("ALLOWED_EMAILS")) and os.getenv("AUTH", "on").lower() != "off"
+
+
+def allowed_email(email):
+    return email.lower() in {e.strip().lower() for e in os.getenv("ALLOWED_EMAILS", "").split(",") if e.strip()}
+
+
+SESSION_HOURS = 12
+PUBLIC = {"/healthz", "/login", "/auth/start", "/auth/callback", "/app.css"}
+LOGIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign in · Control Tower</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/app.css"></head>
+<body><main style="max-width:420px;margin:12vh auto;text-align:center">
+<h1>Outbound Control Tower</h1><p>Sprinto · AIAS. Sign in with the Google account the owner allowed.</p>
+<p>{msg}</p><p><a class="btn primary" href="/auth/start">Sign in with Google</a></p>
+<p class="muted">Signing in also lets the agent send from your Gmail (to the test inbox only), read replies
+in its own threads, and book on your calendar.</p></main></body></html>"""
+
+
 def make_server(store, port=8000, host="127.0.0.1"):
-    """No login: the owner chose a fully open hosted copy (22 Dec 2026). Only the Host check stays."""
+    """Google sign-in when configured (auth_on); otherwise open, as the owner chose on 22 Dec 2026."""
     hosts = allowed_hosts()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
 
-        def gate(self):
+        def gate(self, path=""):
             """True if the request may go on; otherwise the refusal is already sent."""
             if not self.local():
                 self.reply(403, {"error": "unknown host"})
                 return False
+            if auth_on() and path not in PUBLIC and not self.user():
+                if self.command == "GET" and not path.startswith("/api/"):
+                    self.redirect("/login")
+                else:
+                    self.reply(401, {"error": "Sign in first."})
+                return False
             return True
+
+        def cookies(self):
+            out = {}
+            for part in (self.headers.get("Cookie") or "").split(";"):
+                if "=" in part:
+                    k, v = part.strip().split("=", 1)
+                    out[k] = v
+            return out
+
+        def user(self):
+            sid = self.cookies().get("ct_session")
+            s = store.get("sessions", sid) if sid and re.fullmatch(r"[\w-]{20,}", sid) else None
+            if s and s["exp"] > datetime.datetime.now(datetime.timezone.utc).timestamp() and allowed_email(s["email"]):
+                return s["email"]
+            return None
+
+        def secure(self):
+            return (self.headers.get("X-Forwarded-Proto") == "https"
+                    or (self.headers.get("Host") or "").split(":")[0] not in LOOPBACK)
+
+        def cookie(self, name, value, max_age):
+            flags = "; Secure" if self.secure() else ""
+            return f"{name}={value}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{flags}"
+
+        def redirect(self, to, cookies=()):
+            self.send_response(302)
+            self.send_header("Location", to)
+            for c in cookies:
+                self.send_header("Set-Cookie", c)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def redirect_uri(self):
+            fixed = os.getenv("GOOGLE_REDIRECT_URI", "").strip()
+            host = (self.headers.get("Host") or "").lower()
+            if fixed and urllib.parse.urlsplit(fixed).netloc.lower() == host:
+                return fixed
+            return f"{'https' if self.secure() else 'http'}://{host}/auth/callback"
+
+        def auth(self, path):
+            if path == "/login":
+                msg = html.escape(urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).get("m", [""])[0])
+                return self.reply(200, LOGIN_PAGE.format(msg=msg).encode(), "text/html")
+            if path == "/logout":
+                sid = self.cookies().get("ct_session")
+                if sid:
+                    store.delete("sessions", sid)
+                return self.redirect("/login", [self.cookie("ct_session", "", 0)])
+            if not google.configured():
+                return self.reply(503, {"error": "Google sign-in is not configured."})
+            if path == "/auth/start":
+                st = secrets.token_urlsafe(24)
+                return self.redirect(google.auth_url(st, self.redirect_uri()), [self.cookie("ct_state", st, 600)])
+            q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            st, code = q.get("state", [""])[0], q.get("code", [""])[0]
+            if not st or not secrets.compare_digest(st, self.cookies().get("ct_state", "")) or not code:
+                return self.redirect("/login?m=" + urllib.parse.quote("Sign-in expired or was cancelled. Try again."))
+            try:
+                tok, email = google.exchange(code, self.redirect_uri())
+            except google.GoogleError as e:
+                return self.redirect("/login?m=" + urllib.parse.quote(f"Google refused: {e}"))
+            if not allowed_email(email):
+                return self.redirect("/login?m=" + urllib.parse.quote(f"{email} is not allowed here."),
+                                     [self.cookie("ct_state", "", 0)])
+            sender = os.getenv("GMAIL_SENDER", "").strip().lower()
+            if not sender or sender == email:
+                google.save_grant(tok, email)
+            sid = secrets.token_urlsafe(32)
+            exp = datetime.datetime.now(datetime.timezone.utc).timestamp() + SESSION_HOURS * 3600
+            store.put("sessions", sid, {"id": sid, "email": email, "exp": exp})
+            return self.redirect("/live", [self.cookie("ct_session", sid, SESSION_HOURS * 3600),
+                                           self.cookie("ct_state", "", 0)])
 
         def reply(self, status, body, ctype="application/json"):
             data = body if isinstance(body, bytes) else json.dumps(body).encode()
@@ -392,8 +515,14 @@ def make_server(store, port=8000, host="127.0.0.1"):
             path = urllib.parse.urlsplit(self.path).path
             if path == "/healthz":  # Render's health check: no data, no auth
                 return self.reply(200, {"ok": True})
-            if not self.gate():
+            if not self.gate(path):
                 return
+            if path in ("/login", "/logout", "/auth/start", "/auth/callback"):
+                return self.auth(path)
+            if path == "/live":
+                return self.reply(200, (ROOT / "static/live.html").read_bytes(), "text/html")
+            if path == "/api/live":
+                return self.reply(200, dict(runner.live(store), user=self.user(), auth=auth_on()))
             if path in PAGES:
                 return self.reply(200, (ROOT / "static/index.html").read_bytes(), "text/html")
             if path in STATIC:
@@ -406,7 +535,7 @@ def make_server(store, port=8000, host="127.0.0.1"):
 
         def do_POST(self):
             # JSON-only + same-origin check: other websites cannot trigger actions
-            if not self.gate():
+            if not self.gate(urllib.parse.urlsplit(self.path).path):
                 return
             origin = self.headers.get("Origin")
             if (not (self.headers.get("Content-Type") or "").startswith("application/json")
@@ -439,6 +568,8 @@ if __name__ == "__main__":
     added = drafting.load_public_customers(store, ROOT / "data" / "public_customers.txt")
     if added:
         print(f"Exclusions: added {added} existing customers from data/public_customers.txt")
+    google.STORE = store
+    threading.Thread(target=runner.poller, args=(store,), daemon=True).start()
     port = int(os.getenv("PORT", "8000"))
     at = os.getenv("DAILY_RUN_AT", "08:00").strip()
     if re.fullmatch(r"\d{1,2}:\d{2}", at):

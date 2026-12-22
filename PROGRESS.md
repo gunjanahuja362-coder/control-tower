@@ -29,14 +29,14 @@ Status key: DONE · IN PROGRESS · TODO · BLOCKED (waiting on a key or a decisi
 | 2 | Find and score from news, job boards and the company site; public sources only | S2 | DONE | nothing |
 | 3 | Contact and email: ladder + Hunter.io (15 lookups a run, ICP-fit only) | S2 | DONE | nothing (key is on Render) |
 | 4 | Database: move from SQLite (wiped on every Render deploy) to **Neon Postgres** | S3/S4 | TODO | Neon connection string |
-| 5 | **Google OAuth login** for the dashboard (only listed emails get in) | owner | TODO | Google OAuth client ID + secret, list of allowed emails |
-| 6 | Draft -> human edit -> **send via Gmail** to the demo inbox info@dayoneconsulting.in, company name kept in the body; at least 3 sends | S3/S5 | TODO | Gmail account to send from (same Google client) |
+| 5 | **Google OAuth login** for the dashboard (only listed emails get in) | owner | BUILT 22 Dec (app.py /login, /auth/*; sessions 12 h; AUTH=off escape); verify on Render | keys on Render 22 Dec |
+| 6 | Draft -> human edit -> **send via Gmail** to the demo inbox info@dayoneconsulting.in, company name kept in the body; at least 3 sends | S3/S5 | BUILT 22 Dec: approve sends through Gmail API with the owner's sign-in grant; the send becomes an agent thread | Gmail account to send from (same Google client) |
 | 7 | Feedback loop: store edits, feed them into later drafts, **learning graph** (disagreement per draft over time) | S3 | PARTLY (edits stored, retrieval, weekly score; no per-draft graph yet) | nothing |
-| 8 | **Reply reader**: poll Gmail for replies, label interested / needs more info / maybe / not interested / no reply, with reason and the exact words; suppression list | S4/S5 | IN PROGRESS (reader done in core/agent.py; Gmail polling needs the Google client) | decided |
-| 9 | **Agent with tools** send_email, check_calendar, book_meeting, update_crm; tool descriptions in the 4-part form; state object (reply_status, calendar_checked, times_proposed, reply_round, meeting_status, crm_logged); retry table | S4 | IN PROGRESS: core/agent.py done and tested offline (state object, 4 tool descriptions, retry table, reply reading with Claude + cautious fallback, counter-proposal cap 3, silence hand-off); next: wire to Gmail/Calendar/HubSpot and the Live page | decided |
-| 10 | **Google Calendar**: free/busy check and invite in IST | S4 | TODO | calendar scope on the Google client |
-| 11 | **CRM**: write the meeting and outcome to HubSpot (or Zoho) | S4 | TODO | HubSpot private-app token |
-| 12 | **Live page** (8 panels): ICP-fit companies, review and send, counters, conversations, agent's reading, action log (incl. "chose not to reply"), meetings, disagreement score; updates without refresh | S5 | TODO | nothing |
+| 8 | **Reply reader**: poll Gmail for replies, label interested / needs more info / maybe / not interested / no reply, with reason and the exact words; suppression list | S4/S5 | BUILT 22 Dec: core/runner.py polls each thread every 20 s, second reader for disagreement | decided |
+| 9 | **Agent with tools** send_email, check_calendar, book_meeting, update_crm; tool descriptions in the 4-part form; state object (reply_status, calendar_checked, times_proposed, reply_round, meeting_status, crm_logged); retry table | S4 | IN PROGRESS: core/agent.py done and tested offline (state object, 4 tool descriptions, retry table, reply reading with Claude + cautious fallback, counter-proposal cap 3, silence hand-off); wired 22 Dec in core/runner.py (Gmail, Calendar, CRM) | decided |
+| 10 | **Google Calendar**: free/busy check and invite in IST | S4 | BUILT 22 Dec (core/google.py: weekday 10-18 IST slots, invite + Meet link to the test inbox) | calendar scope on the Google client |
+| 11 | **CRM**: write the meeting and outcome to HubSpot (or Zoho) | S4 | BUILT 22 Dec: HubSpot company + note when HUBSPOT_TOKEN is set, else a local CRM record | HubSpot private-app token |
+| 12 | **Live page** (8 panels): ICP-fit companies, review and send, counters, conversations, agent's reading, action log (incl. "chose not to reply"), meetings, disagreement score; updates without refresh | S5 | BUILT 22 Dec (/live, refreshes every 4 s) | nothing |
 | 13 | **Evals**: test table (ICP match, reply meaning, four tool failures) with Critical/High/Low severity, harness, report | S5 | TODO | nothing |
 | 14 | Docs and demo script: full flow, decisions + proof metrics for the pitch | S1/S5 | TODO | nothing |
 
@@ -69,3 +69,5 @@ your Gmail added as a test user; scopes openid, email, gmail.send, gmail.modify,
   "not B2B"; Stag manual review; Conduct, Maple, Solid still B2B yes.
 - 22 Dec: core/agent.py + 4 tests from the Session 5 tables (reply meaning; four tool failures;
   scheduling to a booked meeting; counter-proposals never re-offer a rejected time). 39 tests pass.
+
+- 22 Dec: Google Cloud project "Sprinto Control Tower" made (Gmail + Calendar APIs, consent screen in Testing with the owner as test user, web client with the Render and 127.0.0.1:8000 callbacks). Render env: GOOGLE_CLIENT_ID/SECRET (pasted by the owner), ALLOWED_EMAILS, TEST_INBOX, GOOGLE_REDIRECT_URI, GMAIL_SENDER. Built sign-in, Gmail send/read, Calendar, CRM, /live; 42 tests pass. Not yet verified against real Google.

@@ -9,9 +9,11 @@ import urllib.request
 from email.message import EmailMessage
 
 
+from core import google
+
+
 def mode():
-    keys = ("GMAIL_CLIENT_ID", "GMAIL_CLIENT_SECRET", "GMAIL_REFRESH_TOKEN", "TEST_INBOX")
-    return "gmail_lab" if all(os.getenv(k) for k in keys) else "dry_run"
+    return "gmail_lab" if os.getenv("TEST_INBOX") and google.ready() else "dry_run"
 
 
 def _post(url, data, headers):
@@ -32,15 +34,10 @@ def send(intended, subject, body, outbox="outbox"):
         path = os.path.join(outbox, f"{time.time_ns()}.eml")
         with open(path, "wb") as f:
             f.write(msg.as_bytes())
-        return {"mode": "dry_run", "to": msg["To"], "ref": path}
-    token = _post("https://oauth2.googleapis.com/token", urllib.parse.urlencode({
-        "client_id": os.environ["GMAIL_CLIENT_ID"], "client_secret": os.environ["GMAIL_CLIENT_SECRET"],
-        "refresh_token": os.environ["GMAIL_REFRESH_TOKEN"], "grant_type": "refresh_token"}).encode(),
-        {"Content-Type": "application/x-www-form-urlencoded"})["access_token"]
-    sent = _post("https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
-                 json.dumps({"raw": base64.urlsafe_b64encode(msg.as_bytes()).decode()}).encode(),
-                 {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
-    return {"mode": "gmail_lab", "to": msg["To"], "ref": sent["id"]}
+        return {"mode": "dry_run", "to": msg["To"], "ref": path, "thread": None, "subject": msg["Subject"]}
+    sent = google.send(msg["To"], msg["Subject"], body)
+    return {"mode": "gmail_lab", "to": msg["To"], "ref": sent["id"], "thread": sent["thread"],
+            "message_id": sent["message_id"], "subject": msg["Subject"]}
 
 
 def alert(pending):

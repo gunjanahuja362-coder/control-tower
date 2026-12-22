@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -113,6 +114,103 @@ class Tower(unittest.TestCase):
     def sent(self):
         d = os.environ["TOWER_OUTBOX"]
         return len(os.listdir(d)) if os.path.isdir(d) else 0
+
+    def get(self, path):
+        req = urllib.request.Request(self.base + path)
+        opener = urllib.request.build_opener(type("NoRedirect", (urllib.request.HTTPRedirectHandler,),
+                                                  {"redirect_request": lambda *a, **k: None}))
+        try:
+            with opener.open(req) as r:
+                return r.status, r.headers, r.read()
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, e.headers, e.read()
+
+    def test_google_sign_in_gate(self):
+        keys = ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "ALLOWED_EMAILS", "AUTH")
+        old = {k: os.environ.get(k) for k in keys}
+        try:
+            for k in keys:
+                os.environ.pop(k, None)
+            self.assertEqual(self.get("/api/live")[0], 200)          # not configured: open, as before
+            os.environ.update(GOOGLE_CLIENT_ID="cid.apps.googleusercontent.com", GOOGLE_CLIENT_SECRET="x",
+                              ALLOWED_EMAILS="owner@example.com")
+            self.assertEqual(self.get("/api/live")[0], 401)
+            code, headers, _ = self.get("/live")
+            self.assertEqual((code, headers["Location"]), (302, "/login"))
+            self.assertEqual(self.post("/api/decide", {"id": "x"})[0], 401)
+            self.assertEqual(self.get("/healthz")[0], 200)
+            code, headers, _ = self.get("/auth/start")                # state cookie + Google consent URL
+            self.assertEqual(code, 302)
+            self.assertIn("accounts.google.com", headers["Location"])
+            self.assertIn("gmail.send", urllib.parse.unquote(headers["Location"]))
+            self.assertIn("HttpOnly", headers["Set-Cookie"])
+            code, headers, _ = self.get("/auth/callback?state=forged&code=c")   # state must match the cookie
+            self.assertTrue(headers["Location"].startswith("/login?m="))
+            sid = "s" * 40
+            self.store.put("sessions", sid, {"id": sid, "email": "owner@example.com", "exp": 4e9})
+            req = urllib.request.Request(self.base + "/api/live", headers={"Cookie": f"ct_session={sid}"})
+            with urllib.request.urlopen(req) as r:
+                self.assertEqual(json.load(r)["user"], "owner@example.com")
+            self.store.put("sessions", sid, {"id": sid, "email": "someone@else.com", "exp": 4e9})
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                urllib.request.urlopen(req)
+            cm.exception.close()
+        finally:
+            for k, v in old.items():
+                os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
+
+    def test_approved_email_becomes_agent_thread(self):
+        os.environ.pop("ANTHROPIC_API_KEY", None)
+        self.post("/api/decide", {"id": "finedge.example", "action": "approve", "confirm": True})
+        threads = self.store.all("threads")
+        self.assertEqual(len(threads), 1)
+        th = threads[0]
+        self.assertEqual(th["to"], os.getenv("TEST_INBOX") or "test-inbox@example.com")
+        self.assertEqual(th["messages"][0]["purpose"], "first email")
+        code, r = self.post("/api/simulate-reply", {"thread": th["id"], "text": "Maybe next quarter."})
+        self.assertEqual((code, r["reading"]["label"]), (200, "maybe"))
+        live = json.loads(self.get("/api/live")[2])
+        self.assertEqual(live["counters"]["replies"], 1)
+        self.assertEqual(live["counters"]["needs_human"], 1)
+        self.assertEqual(live["readings"][0]["second"], "maybe")      # second reader recorded
+        self.assertEqual(live["disagreement"][-1]["pct"], 0)
+        self.assertIn("deliberately", self.get("/live.js")[2].decode())
+        self.post("/api/resolve", {"thread": th["id"]})
+        self.assertFalse(self.store.get("threads", th["id"]).get("needs_human"))
+
+    def test_runner_poll_reads_gmail_thread(self):
+        from core import google, runner
+        os.environ.pop("ANTHROPIC_API_KEY", None)
+        self.post("/api/decide", {"id": "finedge.example", "action": "approve", "confirm": True})
+        th = self.store.all("threads")[0]
+        th["gmail_thread"] = "g1"
+        self.store.put("threads", th["id"], th)
+        sent, booked = [], []
+        fake = {"ready": lambda scope="gmail.send": True, "grant": lambda: {"email": "me@gmail.com"},
+                "thread_messages": lambda tid: [
+                    {"id": "m-me", "from": "Me <me@gmail.com>", "message_id": "<a>", "at": 1, "body": "first"},
+                    {"id": "m-in", "from": "Info <info@dayoneconsulting.in>", "message_id": "<b>", "at": 2,
+                     "body": "Not a fit, please remove us."}],
+                "send": lambda to, subj, body, tid=None, irt=None: sent.append((to, subj, tid, irt)) or
+                {"id": "m-out", "thread": tid, "message_id": "<c>"}}
+        saved = {k: getattr(google, k) for k in fake}
+        try:
+            for k, v in fake.items():
+                setattr(google, k, v)
+            self.assertEqual(runner.poll(self.store), 1)
+            self.assertEqual(runner.poll(self.store), 0)                  # each message read once
+        finally:
+            for k, v in saved.items():
+                setattr(google, k, v)
+        th = self.store.get("threads", th["id"])
+        self.assertEqual(th["state"]["reply_status"], "not_interested")
+        self.assertEqual(len(sent), 1)
+        to, subj, tid, irt = sent[0]
+        self.assertEqual((tid, irt), ("g1", "<b>"))                       # answered in the same Gmail thread
+        self.assertTrue(subj.startswith("Re: "))
+        self.assertTrue(self.store.get("suppressed", "finedge.example"))
+        self.assertEqual(self.store.all("crm")[0]["system"], "local")
 
     def test_live_scraper_loop(self):
         site = serve(ThreadingHTTPServer(("127.0.0.1", 0), Fixture))
