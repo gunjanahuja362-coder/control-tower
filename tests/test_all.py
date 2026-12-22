@@ -573,6 +573,33 @@ class Tower(unittest.TestCase):
         self.assertFalse(discovery.rubric1(ev("Acko raises $60M Series C ahead of its DRHP filing", "insurtech"), 10, None)[0])
         self.assertFalse(discovery.rubric1(ev("Prozo raises $20M Series B", "the logistics and warehousing startup will expand"), 10, None)[0])
 
+    def test_run_keeps_researching_until_five_icp_fit(self):
+        """Owner (22 Dec): at least 5 ICP-fit a run. Batches continue until 5 fit, or the cap, or no candidates."""
+        queue = [{"id": f"c{i}", "company": f"C{i}", "domain": f"c{i}.example", "status": "shortlisted"} for i in range(30)]
+        researched = []
+
+        def fake_research(store, domain, discovered=None, hunter_budget=None):
+            researched.append(domain)
+            next(r for r in queue if r["id"] == discovered)["status"] = "scored"
+            return {"icp": {"fit": int(domain[1:].split(".")[0]) % 3 == 0}}, ""  # every third company fits
+        real = (app.discovery.discover, app.discovery.shortlist, app.research)
+        app.discovery.discover = lambda store, log=None: []
+        app.discovery.shortlist = lambda store, n: [r for r in queue if r["status"] == "shortlisted"][:n]
+        app.research = fake_research
+        try:
+            app.run_pipeline(self.store, log=lambda *a: None, target=5, cap=40)
+            self.assertEqual(app.RUN["icp_fit"], 5)
+            self.assertEqual(len(researched), 13)  # c0, c3, c6, c9, c12 fit: stops right after the fifth
+            self.assertEqual(app.RUN["step"], "Finished")
+            for r in queue:
+                r["status"] = "shortlisted"
+            researched.clear()
+            app.run_pipeline(self.store, log=lambda *a: None, target=5, cap=7)
+            self.assertEqual(len(researched), 7)
+            self.assertIn("7-company limit", app.RUN["step"])
+        finally:
+            app.discovery.discover, app.discovery.shortlist, app.research = real
+
     def test_hunter_climbs_the_ladder(self):
         """Site named a CTO without an address; Hunter has the Head of Security: Rubric 3 takes rung 1."""
         lead = {"domain": "acme.example", "band": "qualify", "icp": {"fit": True}, "flags": [],

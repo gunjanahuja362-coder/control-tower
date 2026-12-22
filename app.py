@@ -72,7 +72,8 @@ def state(store):
             "has_demo": any(l["source"] == "demo_fixture" for l in leads),
             "discovered": sorted(store.all("discovered"), key=lambda r: r.get("published") or r["found_at"],
                                  reverse=True)[:200],
-            "feeds": discovery.feeds(), "run": dict(RUN), "shortlist_size": discovery.SHORTLIST}
+            "feeds": discovery.feeds(), "run": dict(RUN), "shortlist_size": discovery.SHORTLIST,
+            "icp_target": ICP_TARGET, "max_research": MAX_RESEARCH}
 
 
 def outcome(lead):
@@ -95,26 +96,45 @@ def outcome(lead):
 RUN = {"running": False}  # the one pipeline run in progress (in memory; one user, localhost)
 
 
-def run_pipeline(store, n=discovery.SHORTLIST, log=print):
-    """Daily workflow: feeds -> Rubric 1 -> shortlist of n -> research -> Rubric 2 + 3. Never sends."""
+ICP_TARGET = int(os.getenv("ICP_TARGET", "5"))  # owner: at least 5 ICP-fit companies per run
+MAX_RESEARCH = int(os.getenv("MAX_RESEARCH", "40"))  # the run's ceiling: companies researched, then stop
+
+
+def run_pipeline(store, n=discovery.SHORTLIST, log=print, target=None, cap=None):
+    """Daily workflow: feeds -> Rubric 1 -> shortlist batches of n -> research -> Evidence Map, Rubric 2 + 3.
+    Batches continue until `target` ICP-fit companies are found or `cap` companies were researched
+    (a loop needs a limit: Session 2). Never sends."""
+    target, cap = target or ICP_TARGET, cap or MAX_RESEARCH
     RUN.update(running=True, step="Reading funding feeds and applying Rubric 1", done=0, total=0,
-               started=now(), finished=None, error=None)
+               started=now(), finished=None, error=None, icp_fit=0, target=target, cap=cap)
     try:
         found = discovery.discover(store, log=log)
-        picks = discovery.shortlist(store, n)
         budget = {"left": hunter.PER_RUN}  # Hunter.io lookups shared by this run
-        RUN.update(found=len(found), total=len(picks), hunter_left=budget["left"])
-        for i, row in enumerate(picks, 1):
-            RUN["step"] = f"Researching {row['company']} ({i} of {len(picks)})"
-            try:
-                research(store, row["domain"], discovered=row["id"], hunter_budget=budget)
-                RUN["hunter_left"] = budget["left"]
-            except Problem as e:
-                log(f"{row['company']}: {e}")
-            except Exception as e:  # one bad site must not stop the run
-                store.put("discovered", row["id"], dict(row, status="failed", note=f"Research failed ({type(e).__name__})."))
-            RUN["done"] = i
-        RUN["step"] = "Finished"
+        RUN.update(found=len(found), hunter_left=budget["left"])
+        done = fit = 0
+        while fit < target and done < cap:
+            picks = discovery.shortlist(store, min(n, cap - done))
+            if not picks:
+                break
+            RUN["total"] = done + len(picks)
+            for row in picks:
+                if fit >= target:
+                    break
+                done += 1
+                RUN["step"] = f"Researching {row['company']} ({done} researched, {fit} of {target} ICP-fit so far)"
+                try:
+                    lead, _ = research(store, row["domain"], discovered=row["id"], hunter_budget=budget)
+                    fit += bool((lead.get("icp") or {}).get("fit"))
+                    RUN["hunter_left"] = budget["left"]
+                except Problem as e:
+                    log(f"{row['company']}: {e}")
+                except Exception as e:  # one bad site must not stop the run
+                    store.put("discovered", row["id"], dict(row, status="failed", note=f"Research failed ({type(e).__name__})."))
+                RUN.update(done=done, icp_fit=fit)
+            RUN["total"] = done
+        RUN["step"] = "Finished" if fit >= target else \
+            f"Finished with {fit} of {target} ICP-fit: " + ("no more candidates with a verified website" if done < cap
+                                                         else f"stopped at the {cap}-company limit")
     except Exception as e:
         RUN.update(step="Stopped", error=f"{type(e).__name__}: {e}")
     finally:

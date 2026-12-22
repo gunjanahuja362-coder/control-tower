@@ -24,7 +24,18 @@ DEFAULT_FEEDS = ["https://techcrunch.com/tag/funding/feed/", "https://techcrunch
                  "https://techcrunch.com/category/fintech/feed/", "https://siliconangle.com/feed/",
                  "https://www.eu-startups.com/feed/", "https://inc42.com/feed/",
                  "https://yourstory.com/category/funding/feed", "https://entrackr.com/rss",
-                 "https://economictimes.indiatimes.com/tech/funding/rssfeeds/78570540.cms"]
+                 "https://economictimes.indiatimes.com/tech/funding/rssfeeds/78570540.cms",
+                 # added 22 Dec 2026 (owner: "multiple sources", at least 5 ICP-fit a run): EU-Startups'
+                 # funding category and GeekWire (robots.txt allows both), plus older pages of the open
+                 # WordPress feeds, which reach back weeks to months. Measured that day: 34 companies pass
+                 # Rubric 1 across these, against 10 to 14 from first pages only. Not usable: thesaasnews
+                 # (bad certificate), Tech in Asia, SaaStr, GlobeNewswire, Business Wire (403), Finextra
+                 # and inc42 page 2 (robots.txt disallows), PR Newswire (TLS refused).
+                 "https://www.eu-startups.com/category/fundin/feed/", "https://www.geekwire.com/feed/"] + \
+    [f"{u}?paged={n}" for n in range(2, 6) for u in (
+        "https://techcrunch.com/tag/funding/feed/", "https://techcrunch.com/category/startups/feed/",
+        "https://siliconangle.com/feed/", "https://www.eu-startups.com/category/fundin/feed/")] + \
+    [f"https://entrackr.com/rss?page={n}" for n in range(2, 5)]
 MAX_AGE_DAYS = int(os.getenv("FUNDING_MAX_AGE_DAYS", "548"))  # Rubric 1: funded in the last 18 months
 SHORTLIST = 10  # Rubric 1: many -> 10 companies a day
 # Rubric 1 "B2B software or SaaS", judged from the funding news (title + summary)
@@ -277,7 +288,7 @@ def _published(value):
             return None
 
 
-def discover(store, feed_urls=None, max_articles=40, max_probes=25, log=print):
+def discover(store, feed_urls=None, max_articles=70, max_probes=40, log=print):
     """Read the feeds, apply Rubric 1 and store every funding story in the "discovered" collection
     with one status: rejected (reason), needs_website, or shortlisted (has a verified domain).
     Never researches or sends."""

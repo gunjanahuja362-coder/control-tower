@@ -70,11 +70,21 @@ function evidenceMap(l) {
 function leads() {
   const excluded = S.leads.filter(l => l.excluded);
   const scored = S.leads.filter(l => !l.excluded && !gated(l) && l.band !== "scrape_failed");
-  return `<h1>Lead discovery</h1><p class="sub">Rubric 1 shortlists ${S.shortlist_size} companies from funding news → research reads each company's public site and job board → Rubric 2 scores it and Rubric 3 picks the contact. Every company ends <b>scored</b> or <b>rejected, with the reason</b>.</p>
+  // 1. ICP-fit: B2B SaaS confirmed, no certification found, score 40+. These get Hunter and a draft.
+  // 2. Possibly certified (trust centre or bare badge): Sprinto wants companies WITHOUT a certificate,
+  //    so these wait for a human to open the trust page. 3. Everything else (manual review, dropped).
+  const fit = scored.filter(l => l.icp && l.icp.fit);
+  const maybe = scored.filter(l => !fit.includes(l) && l.cert_badge && l.band !== "drop");
+  const rest = scored.filter(l => !fit.includes(l) && !maybe.includes(l));
+  const section = (title, note, rows, empty) => `<h2>${title} <span class="muted small">(${rows.length}) ${note}</span></h2>
+    ${rows.length ? rows.map(leadCard).join("") : `<div class="card muted">${empty}</div>`}`;
+  return `<h1>Lead discovery</h1><p class="sub">Rubric 1 shortlists companies from funding news in batches of ${S.shortlist_size} until ${S.icp_target} are ICP-fit (at most ${S.max_research} researched a run) → research reads each company's public site and job board → Rubric 2 scores it and Rubric 3 picks the contact. Every company ends <b>scored</b> or <b>rejected, with the reason</b>.</p>
   ${S.has_demo ? `<div class="banner warn">Rows marked “demo” are invented sample data. <button data-act="clear-demo">Remove demo data</button></div>` : ""}
   ${runPanel()}
-  <h2>Scored leads <span class="muted small">(${scored.length}; ICP-fit first, then highest score: 70+ qualify, 40 to 69 review, under 40 drop)</span></h2>
-  ${scored.length ? scored.map(leadCard).join("") : `<div class="card muted">No scored leads yet. Run discovery above.</div>`}
+  ${section("ICP-fit companies", `target ${S.icp_target} per run: B2B SaaS confirmed, no certification found, score 40+. Contacts via site + Hunter.io, then a draft.`,
+    fit, scored.length ? "None yet in this run. See the sections below for why each company fell short." : "No scored leads yet. Run discovery above.")}
+  ${maybe.length ? section("Possibly certified: check before outreach", "a trust centre or certification badge was found. Open it: drop the company if it holds SOC 2 / ISO 27001. No Hunter lookup or draft until then.", maybe, "") : ""}
+  ${rest.length ? `<details class="card"><summary><b>Other scored companies</b> <span class="muted small">(${rest.length}): manual review (B2B not confirmed) or under 40 (drop)</span></summary>${rest.map(leadCard).join("")}</details>` : ""}
   ${waitingPanel()}
   ${rejectedPanel()}
   <div class="banner bad"><b>Existing-customer guardrail.</b> ${S.exclusions.length} excluded companies or domains (public Sprinto case studies plus your additions). Excluded companies are never researched, drafted or sent to; the server checks again at send time.
@@ -93,15 +103,15 @@ function runPanel() {
   const step = (label, count, kind = "") => `<div class="card small" style="flex:1;min-width:120px;margin:0"><div class="big">${count}</div>${badge(label, kind)}</div>`;
   return `<section class="card"><div class="row"><b>Daily discovery run</b>
     <button class="primary" data-act="discover" ${run.running ? "disabled" : ""}>${run.running ? "Running…" : "Run discovery now"}</button>
-    <span class="muted small">${run.running ? esc(run.step) + (run.total ? ` · ${run.done}/${run.total} researched` : "")
-      : run.finished ? `Last run finished ${esc(new Date(run.finished).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))}.${run.error ? " " + esc(run.error) : ""}`
+    <span class="muted small">${run.running ? esc(run.step)
+      : run.finished ? `Last run finished ${esc(new Date(run.finished).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))}: ${esc(run.step || "")}${run.done != null ? ` (${run.done} researched)` : ""}.${run.error ? " " + esc(run.error) : ""}`
       : `Reads ${S.feeds.length} public funding feeds (robots.txt obeyed). Takes a few minutes; nothing is sent.`}</span>
     <a href="/api/daily-record.csv" download="daily-record.csv" style="margin-left:auto" class="small">Download daily record (CSV)</a></div>
     <p class="small muted" style="margin:6px 0 0">${S.schedule.at ? `Scheduled: weekdays at ${esc(S.schedule.at)} while this app is open · next ${esc((S.schedule.next || "").replace("T", " "))}${S.schedule.last ? " · last " + esc(S.schedule.last.replace("T", " ")) : ""}` : "No in-app schedule (DAILY_RUN_AT=off)."}
       · Contacts: site pages${S.hunter ? ` + Hunter.io (ICP-fit leads only, max ${S.hunter_per_run} per run${run.hunter_left != null ? `, ${S.hunter_per_run - run.hunter_left} used ${run.running ? "so far" : "last run"}` : ""})` :" only (set HUNTER_API_KEY to add Hunter.io)"}</p>
     <div class="row" style="margin-top:10px;align-items:stretch">
       ${step("funding stories", d.length)}${step("rejected", n("rejected"), "bad")}${step("needs website", n("needs_website"), "warn")}
-      ${step("shortlisted, waiting", n("shortlisted"))}${step("scored", n("scored"))}${step("ICP-fit", d.filter(r => r.icp_fit).length, "ok")}${n("failed") ? step("site unreadable", n("failed"), "bad") : ""}</div></section>`;
+      ${step("shortlisted, waiting", n("shortlisted"))}${step("scored", n("scored"))}${step(`ICP-fit (target ${S.icp_target})`, d.filter(r => r.icp_fit).length, "ok")}${n("failed") ? step("site unreadable", n("failed"), "bad") : ""}</div></section>`;
 }
 function storyCell(r) {
   return `<td><b>${esc(r.company)}</b><br><span class="small muted">${esc(r.stage || "round not named")} · ${esc(r.amount)}${r.published ? " · " + esc(r.published.slice(0, 10)) : ""}</span></td>

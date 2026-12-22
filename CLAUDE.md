@@ -53,7 +53,7 @@ Python standard library only, vanilla JS, no build step.
     seed.py           invented demo data on .example domains
     ingest.py         batch run over domains.txt (for a scheduler)
     gmail_auth.py     one-time Gmail OAuth token
-    tests/test_all.py 33 tests
+    tests/test_all.py 34 tests
 
 API: GET /api/state (includes "run" progress and "schedule"), GET /api/daily-record.csv; POST /api/decide, /api/scrape (optional "discovered":
 candidate id), /api/discover (starts the background pipeline run; 409 if one is running), /api/contact,
@@ -138,6 +138,19 @@ Source: Session 2 deck, slide "The Evidence Map - Sprinto", and the components m
   among them), 6 scored, 2 need a website, 2 unreadable. ICP-fit: 1 (Supertake, B2B yes, stage not
   confirmed); Hunter used 1 of 15 lookups and had nobody on the ladder there. Serval held for a human
   (trust.serval.com linked). No draft was created, because no ICP-fit lead had a contact.
+
+## At least 5 ICP-fit per run (22 Dec 2026, owner's request)
+- Owner: Sprinto wants companies WITHOUT a certificate; "possibly certified" is a second, review-only
+  section; the run must find at least 5 ICP-fit companies.
+- app.py `run_pipeline`: shortlist batches of 10 (newest funding first) until ICP_TARGET=5 ICP-fit or
+  MAX_RESEARCH=40 researched (the loop's ceiling), or no candidate with a verified site is left. The
+  finish message says which. Hunter cap (15) is unchanged and only ICP-fit leads spend it.
+- More sources: EU-Startups funding category, GeekWire, and pages 2-5 of the TechCrunch funding/startups,
+  SiliconANGLE and EU-Startups funding feeds, Entrackr pages 2-4 (robots.txt allows each; discover()
+  checks again). Measured 22 Dec: 34 distinct companies pass Rubric 1, against 10 to 14 before.
+  Articles read per run 70, domain probes 40.
+- Leads screen: "ICP-fit companies" first; then "Possibly certified: check before outreach"; then the
+  rest folded under "Other scored companies".
 
 ## Deck gaps closed (21 Dec 2026, from the Session 2 and 3 decks; Session 1 PDF could not be rendered)
 - Trigger (components map, "daily cron 8 AM weekdays"): app.py `scheduler` runs the pipeline every
