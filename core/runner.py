@@ -241,6 +241,11 @@ def disagreement_series(threads):
     return out
 
 
+def store_status():
+    from core import store as st
+    return st.STATUS
+
+
 def live(store):
     threads = sorted(store.all("threads"), key=lambda t: t["created_at"], reverse=True)
     sent = sum(1 for t in threads for m in t["messages"] if m["dir"] == "out")
@@ -262,7 +267,7 @@ def live(store):
             "google": {"configured": google.configured(), "connected": bool(g), "email": g.get("email"),
                        "calendar": google.ready("calendar"), "read": google.ready("gmail.readonly")},
             "hubspot": bool(os.getenv("HUBSPOT_TOKEN")), "test_inbox": inbox(), "poll": dict(STATUS),
-            "poll_seconds": POLL_SECONDS}
+            "poll_seconds": POLL_SECONDS, "store": dict(store_status())}
 
 
 def simulate_reply(store, thread_id, text):

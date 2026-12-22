@@ -12,6 +12,9 @@ import urllib.parse
 import urllib.request
 
 
+STATUS = {}  # which store is in use, for the live page
+
+
 class SQLiteStore:
     def __init__(self, path):
         self.db = sqlite3.connect(path, check_same_thread=False)
@@ -100,6 +103,7 @@ class NeonStore:
         host = urllib.parse.urlsplit(self.url).hostname
         self.endpoint = f"https://{host}/sql"
         self.cache, self.lock = {}, threading.Lock()
+        STATUS["store"] = "neon"
         self._sql("create table if not exists records(collection text, id text, data jsonb, "
                   "primary key(collection, id))")
 
@@ -142,7 +146,13 @@ def _doc(v):
 
 def open_store(path=None):
     if os.getenv("DATABASE_URL", "").startswith(("postgres://", "postgresql://")):
-        return NeonStore(os.environ["DATABASE_URL"])
+        try:
+            return NeonStore(os.environ["DATABASE_URL"])
+        except Exception as e:  # never take the app down: say so loudly and keep working on SQLite
+            import sys
+            print(f"Neon unavailable ({type(e).__name__}: {getattr(e, 'code', '')}); using SQLite", file=sys.stderr)
+            STATUS["fallback"] = f"Neon unavailable ({type(e).__name__}); data is NOT persistent"
     if os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_KEY"):
         return SupabaseStore(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
+    STATUS.setdefault("store", "sqlite")
     return SQLiteStore(path or os.getenv("TOWER_DB", "tower.db"))

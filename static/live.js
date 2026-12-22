@@ -102,11 +102,13 @@ function render() {
   const g = L.google;
   $("#env").innerHTML = `${g.connected ? badge("Gmail: " + (g.email || "connected"), "ok") : badge("Gmail not connected", "bad")}
     ${g.calendar ? badge("Calendar", "ok") : badge("Calendar off", "warn")} ${badge(L.hubspot ? "HubSpot" : "CRM: local", L.hubspot ? "ok" : "warn")}
+    ${L.store?.store === "neon" ? badge("Neon DB", "ok") : badge("DB resets on deploy", "warn")}
     ${L.user ? `<a class="small" href="/logout">Sign out</a>` : ""}`;
   $("#view").innerHTML = `<h1>Live</h1>
     <p class="sub">Updates every few seconds. Lab mode: every email goes to ${esc(L.test_inbox)}, with the company named in the body.
     ${L.poll.last_poll ? "Inbox checked " + ist(L.poll.last_poll) + "." : g.read ? "" : "Sign in with Google to let the agent read replies."}
     ${L.poll.error ? `<span style="color:var(--bad)">Inbox check failed: ${esc(L.poll.error)}</span>` : ""}</p>
+    ${L.store?.fallback ? `<div class="banner bad">${esc(L.store.fallback)}</div>` : ""}
     ${!g.connected ? `<div class="banner warn">Gmail is not connected. <a href="/auth/start">Sign in with Google</a> as the sender and allow Gmail and Calendar.</div>` : ""}
     <div class="cols" style="grid-template-columns:1fr 1.3fr">
       <div>${panel(1, "ICP-fit companies", "Reasons, sources and contact for each company. Demo only: nobody here is emailed.", companies())}
