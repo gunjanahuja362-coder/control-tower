@@ -167,6 +167,9 @@ Source: Session 2 deck, slide "The Evidence Map - Sprinto", and the components m
   chips, robots, drones, satellites, batteries, medical devices...), reason "the site describes hardware".
 - Replay of the 22 Dec companies: ORCA (quantum computers), Artly (robot school), GenWorks (medical
   devices) now NO; Stag's thin line no longer counts (manual review); Conduct, Maple, Solid still yes.
+- Live run after the push (22 Dec): 30 researched, 3 ICP-fit (Conduct, Maple, Solid), then no more
+  candidates. Possibly certified: Hercules, LiteLLM, Serval. Hunter 3 of 15, no address found.
+- Plan for Sessions 4-5 and Demo Day: PROGRESS.md.
 
 ## Deck gaps closed (21 Dec 2026, from the Session 2 and 3 decks; Session 1 PDF could not be rendered)
 - Trigger (components map, "daily cron 8 AM weekdays"): app.py `scheduler` runs the pipeline every
