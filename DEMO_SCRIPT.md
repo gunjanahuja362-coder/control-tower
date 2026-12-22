@@ -24,9 +24,9 @@ Every number below was measured on the live app on 22 Dec 2026. Do not quote any
 
 ### 0:10–0:20 · Start the live run (show, don't explain)
 
-- On `/leads`, click **Run discovery now**. Say:
+- On `/live`, click **Run discovery now** in panel 0. The shortlist fills to 10 and each company gets its result as it is researched. Say:
   > "This is running live right now: funding news from 30 public feeds, then each company's own website."
-- Switch to `/live`. Don't wait for the run to finish.
+- Don't wait for the run to finish; panel 0 keeps updating while you talk.
 
 ### 0:20–0:45 · Human review, then send (3 companies)
 
@@ -86,8 +86,8 @@ Close with:
 - **"What if Gmail or Calendar fails?"**
   > "Every tool has a retry rule. Calendar: retry, then hand to a human. Booking with a permanent error: stop immediately, no retry. If the CRM fails after a booking, it escalates the same cycle. Those are evals TOOL-01 to TOOL-06."
 - **"What does it cost per run?"**
-  > "We don't show cost per call on the dashboard yet. That's on our list."
-  (True today. Don't make up a number.)
+  > "Panel 9: every Claude call is metered from the API's own token count. Here is the total, the cost per run and the cost of each call."
+  (Read the number off the panel. Don't quote one from memory.)
 - **"Why a separate reader?"**
   > "A second, cheaper model labels every reply on its own. When the two disagree, that shows up as a point on the 'Reply readers disagree' line."
 

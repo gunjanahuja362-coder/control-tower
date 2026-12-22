@@ -36,6 +36,45 @@ function companies() {
   }).join("");
 }
 
+function discovery() {
+  const R = L.run || {}, on = !!R.running, n = R.batch_size || 10;
+  const box = (v, t, k = "") => `<div><div class="big ${k}">${v ?? "–"}</div><div class="small muted">${t}</div></div>`;
+  const filled = Math.min(R.shortlisted || 0, (R.batch || 1) * n) - ((R.batch || 1) - 1) * n;
+  const dots = (R.current || []).map(c => `<span class="badge ${c.state === "ICP-fit" ? "ok" : c.state === "waiting" ? "" : c.state === "rejected" || c.state === "drop" || c.state === "failed" ? "bad" : "warn"}" title="${esc(c.state)}">${esc(c.company)}${c.state !== "waiting" ? " · " + esc(c.state) : ""}</span>`).join(" ");
+  const meter = `<div style="display:flex;gap:4px;margin:8px 0">${Array.from({ length: n }, (_, i) => `<div style="flex:1;height:10px;border-radius:3px;background:${i < (R.current || []).filter(c => c.state !== "waiting").length ? "var(--accent,#1f5c4a)" : i < Math.max(filled, 0) ? "#b9cfc6" : "#e6e2d8"}"></div>`).join("")}</div>`;
+  return `<div class="row" style="justify-content:space-between;align-items:center">
+      <div class="small">${on ? "<b>Running now</b> · " : R.finished ? "Last run " + ist(R.finished) + " · " : ""}${esc(R.step || "Not run since the server started.")}</div>
+      <button class="btn primary" id="run-discovery" ${on ? "disabled" : ""}>${on ? "Running…" : "Run discovery now"}</button></div>
+    <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr));margin-top:10px">
+      ${box(R.found, "new funding stories")}${box(R.passed, "passed Rubric 1")}
+      ${box(R.shortlisted != null ? `${R.shortlisted}` : null, `shortlisted (batches of ${n})`)}
+      ${box(R.done != null ? `${R.done}/${R.total || 0}` : null, "researched")}
+      ${box(R.icp_fit != null ? `${R.icp_fit}/${R.target || 5}` : null, "ICP-fit (target)", R.icp_fit ? "ok" : "")}
+      ${box(L.costs?.runs?.[0] && on ? "$" + L.costs.runs[0].usd.toFixed(3) : null, "this run's cost so far")}</div>
+    ${R.current?.length ? meter + `<div class="small" style="line-height:2">${dots}</div>` : ""}
+    <p class="small muted">Feeds → Rubric 1 → shortlist of ${n} (newest funding first) → each company's own site → Evidence Map → Rubric 2 + 3. Nothing is sent.</p>`;
+}
+
+function money(v) { return v == null ? "–" : v > 0 && v < 1 ? "$" + v.toFixed(4) : "$" + v.toFixed(2); }
+
+function costPanel() {
+  const C = L.costs;
+  if (!C || !C.total_calls) return `<p class="muted">No paid call recorded yet. Every Claude call (drafts, reply reading, second reader) and every Hunter lookup is metered from the API's own token counts.</p>`;
+  const runs = C.runs.slice(0, 6).map(r => `<tr><td>${esc(r.label)}<div class="small muted">${ist(r.last)}</div></td><td>${r.calls}</td>
+      <td class="small">${Object.entries(r.by_kind).map(([k, v]) => `${esc(k)}: ${v.calls} · ${money(v.usd)}`).join("<br>")}</td><td><b>${money(r.usd)}</b></td></tr>`).join("");
+  const calls = C.calls.slice(0, 10).map(c => `<tr><td class="small">${ist(c.at)}</td><td class="small">${esc(c.kind)}${c.note ? " · " + esc(c.note) : ""}</td>
+      <td class="small">${esc(c.model)}</td><td class="small">${c.model === "hunter.io" ? "1 lookup" : `${c.in} in / ${c.out} out`}</td><td class="small">${money(c.usd)}</td></tr>`).join("");
+  return `<div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr))">
+      <div><div class="big">${money(C.total_usd)}</div><div class="small muted">total, ${C.total_calls} paid calls</div></div>
+      <div><div class="big">${money(C.avg_claude_usd)}</div><div class="small muted">average Claude call</div></div>
+      <div><div class="big">${money(C.runs[0].usd)}</div><div class="small muted">latest: ${esc(C.runs[0].label)}</div></div></div>
+    <h3 class="small" style="margin:12px 0 4px">Per run</h3>
+    <table class="small"><tr><th>Run</th><th>Calls</th><th>By call type</th><th>Cost</th></tr>${runs}</table>
+    <h3 class="small" style="margin:12px 0 4px">Last API calls</h3>
+    <table class="small"><tr><th>When</th><th>Call</th><th>Model</th><th>Tokens</th><th>Cost</th></tr>${calls}</table>
+    <p class="small muted">Prices (USD per million tokens, Claude pricing page, 23 Dec 2026): Sonnet 5.5 $2 in / $10 out; Haiku 5.5 $0.10 / $0.50. Hunter: ${C.hunter_usd ? money(C.hunter_usd) + " a lookup" : "plan credits, $0 on the free plan"}. Scraping public pages, Gmail and Calendar have no per-call price.</p>`;
+}
+
 function review() {
   const d = S?.drafts || [];
   return `<p><span class="big">${d.length}</span> <span class="muted">first emails waiting for a human</span></p>
@@ -128,6 +167,7 @@ function render() {
     ${L.poll.error ? `<span style="color:var(--bad)">Inbox check failed: ${esc(L.poll.error)}</span>` : ""}</p>
     ${L.store?.fallback ? `<div class="banner bad">${esc(L.store.fallback)}</div>` : ""}
     ${!g.connected ? `<div class="banner warn">Gmail is not connected. <a href="/auth/start">Sign in with Google</a> as the sender and allow Gmail and Calendar.</div>` : ""}
+    ${panel(0, "Discovery run", "The shortlist fills live: 10 companies at a time, each one marked as it is researched.", discovery())}
     <div class="cols" style="grid-template-columns:1fr 1.3fr">
       <div>${panel(1, "ICP-fit companies", "Reasons, sources and contact for each company. Demo only: nobody here is emailed.", companies())}
            ${panel(2, "Review and send", "", review())}
@@ -137,6 +177,7 @@ function render() {
       <div>${panel(4, "Conversations", "", conversations())}
            ${panel(5, "Agent's reading", "Label, reason and the exact words that decided it.", readings())}
            ${panel(8, "Disagreement score", "How much the human changed each draft: the learning graph.", learning(L.learning))}
+           ${panel(9, "Cost", "Per run and per API call, from each response's own token counts.", costPanel())}
            ${panel(6, "Action log", "Every tool call, retry, hand-off, and every time the agent chose not to reply.", actions())}</div>
     </div>`;
 }
@@ -144,7 +185,7 @@ function render() {
 async function tick() {
   try {
     L = await api("/api/live");
-    if (!S || Date.now() - lastState > 15000) { S = await api("/api/state"); lastState = Date.now(); }
+    if (!S || Date.now() - lastState > (L.run?.running ? 4000 : 15000)) { S = await api("/api/state"); lastState = Date.now(); }
     render();
   } catch (e) { if (!L) $("#view").textContent = "Could not load: " + e.message; }
   setTimeout(tick, 4000);
@@ -159,6 +200,12 @@ document.addEventListener("submit", async e => {
   catch (err) { toast(err.message, true); f.querySelector("button").disabled = false; }
 });
 document.addEventListener("click", async e => {
+  if (e.target.closest("#run-discovery")) {
+    e.target.disabled = true;
+    try { await api("/api/discover", {}); toast("Discovery started: watch the shortlist fill."); L = await api("/api/live"); render(); }
+    catch (err) { toast(err.message, true); e.target.disabled = false; }
+    return;
+  }
   const b = e.target.closest("button.resolve"); if (!b) return;
   try { await api("/api/resolve", { thread: b.dataset.id }); L = await api("/api/live"); render(); } catch (err) { toast(err.message, true); }
 });

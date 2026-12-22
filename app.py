@@ -26,7 +26,7 @@ def load_env(path=ROOT / ".env"):
 
 
 load_env()
-from core import discovery, drafting, google, hunter, mail, metrics, runner, scoring  # noqa: E402  (after .env)
+from core import costs, discovery, drafting, google, hunter, mail, metrics, runner, scoring  # noqa: E402  (after .env)
 from core.scraper import domain_of  # noqa: E402
 from core.store import open_store  # noqa: E402
 
@@ -136,18 +136,25 @@ def run_pipeline(store, n=discovery.SHORTLIST, log=print, target=None, cap=None)
     Batches continue until `target` ICP-fit companies are found or `cap` companies were researched
     (a loop needs a limit: Session 2). Never sends."""
     target, cap = target or ICP_TARGET, cap or MAX_RESEARCH
+    started = now()
     RUN.update(running=True, step="Reading funding feeds and applying Rubric 1", done=0, total=0,
-               started=now(), finished=None, error=None, icp_fit=0, target=target, cap=cap)
+               started=started, finished=None, error=None, icp_fit=0, target=target, cap=cap,
+               shortlisted=0, batch=0, batch_size=n, passed=None, found=None)
+    costs.set_run("discovery-" + started, "Discovery run " + datetime.datetime.fromisoformat(started)
+                  .astimezone(datetime.timezone(datetime.timedelta(hours=5, minutes=30))).strftime("%d %b, %I:%M %p IST"))
     try:
         found = discovery.discover(store, log=log)
         budget = {"left": hunter.PER_RUN}  # Hunter.io lookups shared by this run
-        RUN.update(found=len(found), hunter_left=budget["left"])
+        RUN.update(found=len(found), hunter_left=budget["left"],
+                   passed=sum(1 for d in found if d.get("status") in ("shortlisted", "needs_website")))
         done = fit = 0
         while fit < target and done < cap:
             picks = discovery.shortlist(store, min(n, cap - done))
             if not picks:
                 break
             RUN["total"] = done + len(picks)
+            RUN.update(batch=RUN["batch"] + 1, shortlisted=RUN["shortlisted"] + len(picks),
+                       current=[{"company": p["company"], "state": "waiting"} for p in picks])
             for row in picks:
                 if fit >= target:
                     break
@@ -162,6 +169,10 @@ def run_pipeline(store, n=discovery.SHORTLIST, log=print, target=None, cap=None)
                 except Exception as e:  # one bad site must not stop the run
                     store.put("discovered", row["id"], dict(row, status="failed", note=f"Research failed ({type(e).__name__})."))
                 RUN.update(done=done, icp_fit=fit)
+                cur = next((c for c in RUN["current"] if c["company"] == row["company"]), None)
+                if cur:
+                    got = store.get("discovered", row["id"]) or {}
+                    cur["state"] = "ICP-fit" if got.get("icp_fit") else (got.get("band") or got.get("status") or "done")
             RUN["total"] = done
         RUN["step"] = "Finished" if fit >= target else \
             f"Finished with {fit} of {target} ICP-fit: " + ("no more candidates with a verified website" if done < cap
@@ -170,6 +181,7 @@ def run_pipeline(store, n=discovery.SHORTLIST, log=print, target=None, cap=None)
         RUN.update(step="Stopped", error=f"{type(e).__name__}: {e}")
     finally:
         RUN.update(running=False, finished=now())
+        costs.clear_run()
 
 
 SCHEDULE = {"at": None, "next": None, "last": None}  # the in-app weekday trigger (components map: 8 AM)
@@ -326,8 +338,12 @@ def post(store, path, b):
         if "." not in domain:
             raise Problem("Enter a company domain, such as company.com.")
         head = str(b.get("headcount") or "")
-        lead, note = research(store, domain, str(b.get("segment") or ""), int(head) if head.isdigit() else None,
-                              str(b.get("discovered") or "") or None)
+        costs.set_run("manual-" + domain, "Research by hand: " + domain)
+        try:
+            lead, note = research(store, domain, str(b.get("segment") or ""), int(head) if head.isdigit() else None,
+                                  str(b.get("discovered") or "") or None)
+        finally:
+            costs.clear_run()
         return {"ok": True, "lead": lead, "note": note}
     if path == "/api/discover":
         with LOCK:
@@ -445,6 +461,8 @@ in its own threads, and book on your calendar.</p></main></body></html>"""
 def make_server(store, port=8000, host="127.0.0.1"):
     """Google sign-in when configured (auth_on); otherwise open, as the owner chose on 22 Dec 2026."""
     hosts = allowed_hosts()
+
+    costs.STORE = store
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -566,7 +584,8 @@ def make_server(store, port=8000, host="127.0.0.1"):
             if path == "/api/evals":
                 return self.reply(200, evals_state(store))
             if path == "/api/live":
-                return self.reply(200, dict(runner.live(store), user=self.user(), auth=auth_on()))
+                return self.reply(200, dict(runner.live(store), user=self.user(), auth=auth_on(), run=dict(RUN),
+                                            costs=costs.summary(store.all("costs"))))
             if path in PAGES:
                 return self.reply(200, (ROOT / "static/index.html").read_bytes(), "text/html")
             if path in STATIC:

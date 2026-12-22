@@ -13,7 +13,7 @@ import time
 import urllib.error
 import urllib.request
 
-from core import agent, drafting, google, metrics
+from core import agent, costs, drafting, google, metrics
 
 POLL_SECONDS = int(os.getenv("POLL_SECONDS", "20"))
 SECOND_MODEL = os.getenv("SECOND_MODEL", "claude-haiku-5-5")
@@ -149,11 +149,7 @@ def second_reading(text, state):
             payload = {"model": SECOND_MODEL, "max_tokens": 300,
                        "system": agent.READ_SYSTEM.format(today=agent.now_ist().strftime("%A %d %b %Y")),
                        "messages": [{"role": "user", "content": f"<state>{json.dumps(state)}</state>\n<reply>{text[:4000]}</reply>"}]}
-            req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=json.dumps(payload).encode(),
-                                         headers={"x-api-key": os.environ["ANTHROPIC_API_KEY"],
-                                                  "anthropic-version": "2023-06-01", "content-type": "application/json"})
-            with urllib.request.urlopen(req, timeout=45) as res:
-                out = "".join(b.get("text", "") for b in json.load(res)["content"])
+            out = costs.claude(payload, "read reply (second reader)", timeout=45)
             label = json.loads(out[out.index("{"):out.rindex("}") + 1]).get("label")
             if label in agent.LABELS:
                 return label, SECOND_MODEL

@@ -116,11 +116,8 @@ def run_tool(thread, name, fn, *args):
 def _claude(system, user, max_tokens=500):
     payload = {"model": MODEL, "max_tokens": max_tokens, "system": system,
                "messages": [{"role": "user", "content": user}]}
-    req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=json.dumps(payload).encode(),
-                                 headers={"x-api-key": os.environ["ANTHROPIC_API_KEY"],
-                                          "anthropic-version": "2023-06-01", "content-type": "application/json"})
-    with urllib.request.urlopen(req, timeout=45) as res:
-        text = "".join(b.get("text", "") for b in json.load(res)["content"])
+    from . import costs
+    text = costs.claude(payload, "read reply (agent)", timeout=45)
     return json.loads(text[text.index("{"):text.rindex("}") + 1])
 
 

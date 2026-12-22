@@ -1,10 +1,12 @@
 """python3 -m unittest discover -s tests   (no internet or keys needed)"""
+import io
 import json
 import os
 import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -227,6 +229,38 @@ class Tower(unittest.TestCase):
         self.assertGreaterEqual(len(result["results"]), 60)
         for r in result["results"]:
             self.assertTrue(r["input"] and r["expected"] and r["assertion"] and r["severity"] in ("Critical", "High", "Low"))
+
+    def test_costs_per_call_and_per_run(self):
+        from core import costs
+        # Sonnet 5.5: $2 in / $10 out per million tokens; Haiku 5.5: $0.10 / $0.50
+        self.assertEqual(costs.claude_usd("claude-sonnet-5-5", {"input_tokens": 1000, "output_tokens": 200}), 0.004)
+        self.assertEqual(costs.claude_usd("claude-haiku-5-5", {"input_tokens": 1000, "output_tokens": 200}), 0.0002)
+        self.assertIsNone(costs.claude_usd("unknown-model", {"input_tokens": 1}))
+        old = costs.STORE
+        costs.STORE = self.store
+        try:
+            body = {"model": "claude-sonnet-5-5", "content": [{"type": "text", "text": "{}"}],
+                    "usage": {"input_tokens": 1000, "output_tokens": 200}}
+
+            class Res(io.BytesIO):
+                def __enter__(self): return self
+                def __exit__(self, *a): self.close()
+            with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "test"}), \
+                    mock.patch("urllib.request.urlopen", lambda req, timeout=0: Res(json.dumps(body).encode())):
+                costs.set_run("discovery-x", "Discovery run X")
+                costs.claude({"model": "claude-sonnet-5-5"}, "draft email", note="Acme")
+                costs.hunter("acme.com")
+                costs.clear_run()
+                costs.claude({"model": "claude-sonnet-5-5"}, "read reply (agent)")
+            sm = costs.summary(self.store.all("costs"))
+            self.assertEqual(sm["total_calls"], 3)
+            self.assertEqual(sm["total_usd"], 0.008)
+            run = next(r for r in sm["runs"] if r["run"] == "discovery-x")
+            self.assertEqual((run["calls"], run["usd"], run["by_kind"]["hunter lookup"]["calls"]), (2, 0.004, 1))
+            self.assertTrue(any(r["run"] == "agent" for r in sm["runs"]))
+            self.assertEqual(sm["avg_claude_usd"], 0.004)
+        finally:
+            costs.STORE = old
 
     def test_learning_graph_per_draft(self):
         scores = [80, 60, 100, 40, 50, 20, 0, 10, 0, 0]

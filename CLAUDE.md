@@ -61,7 +61,8 @@ Python standard library only, vanilla JS, no build step.
     core/google.py    Google sign-in, Gmail, Calendar
     core/runner.py    agent threads: Gmail polling, tools, CRM, live page data
     core/agent.py     Session 4 agent (state object, tools, retry table, reply reading)
-    tests/test_all.py 47 tests
+    tests/test_all.py 48 tests
+    core/costs.py     cost meter: every Claude call (usage tokens x price) and Hunter lookup, grouped by run
     DEMO_SCRIPT.md    Demo Day: 90-second script, checklist, measured numbers, judge Q&A
     evals/            Session 5 eval table (cases.py), harness (run.py), REPORT.md, FINDINGS.md; /evals page
 
@@ -207,6 +208,19 @@ Source: Session 2 deck, slide "The Evidence Map - Sprinto", and the components m
   interested: a disagreement on the graph); the agent checked Calendar and offered 3 slots in the same
   thread in 31 s. "Thursday 24 Dec at 3:00 PM IST works" read as confirms_time: Calendar event booked
   with a Meet link and invite to TEST_INBOX, confirmation email sent, local CRM record written.
+
+## Shortlist counter and cost (23 Dec 2026, Session 5 notes)
+- /live panel 0 "Discovery run": Run discovery now button; new stories, passed Rubric 1, shortlisted
+  (batches of 10), researched i/10, ICP-fit k/5, cost so far; a 10-slot bar and one chip per shortlisted
+  company that changes to its result (ICP-fit / review / drop / rejected / failed) as it is researched.
+  RUN gains passed, shortlisted, batch, batch_size, current. /api/live now includes run and costs.
+- core/costs.py: costs.claude() replaces the three direct Messages API calls (draft, agent reader,
+  second reader) and records the response's usage tokens and USD in the "costs" collection; Hunter
+  lookups are recorded too (HUNTER_USD_PER_LOOKUP, default 0). Calls are grouped by run: the discovery
+  run, "Research by hand: <domain>", or "Agent (replies, follow-ups)". Prices from the Claude pricing
+  page (23 Dec 2026): Sonnet 5.5 $2/$10, Haiku 5.5 $0.10/$0.50 per MTok. /live panel 9 "Cost": total,
+  average Claude call, per-run table by call type, last 10 calls with tokens. Evals record nothing
+  (STORE is None in the harness process).
 
 ## Learning graph (23 Dec 2026)
 - core/metrics.py learning_graph: one point per reviewed draft (0 approved, % changed edited, 100 rejected),

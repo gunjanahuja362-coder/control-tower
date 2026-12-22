@@ -215,11 +215,8 @@ def llm_draft(lead, examples):
     payload = {"model": MODEL, "max_tokens": 700, "system": system,
                "messages": [{"role": "user", "content": f"<research>{json.dumps(facts)}</research>\n"
                                                          f"<corrections>{json.dumps(learned)}</corrections>"}]}
-    req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=json.dumps(payload).encode(),
-                                 headers={"x-api-key": os.environ["ANTHROPIC_API_KEY"],
-                                          "anthropic-version": "2023-06-01", "content-type": "application/json"})
-    with urllib.request.urlopen(req, timeout=60) as res:
-        text = "".join(b.get("text", "") for b in json.load(res)["content"])
+    from . import costs
+    text = costs.claude(payload, "draft email", timeout=60, note=lead.get("company", ""))
     out = json.loads(text[text.index("{"):text.rindex("}") + 1])
     return {"subject": str(out["subject"]), "body": str(out["body"]), "model": MODEL}
 
