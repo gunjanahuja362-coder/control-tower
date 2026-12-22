@@ -151,6 +151,12 @@ Source: Session 2 deck, slide "The Evidence Map - Sprinto", and the components m
   Articles read per run 70, domain probes 40.
 - Leads screen: "ICP-fit companies" first; then "Possibly certified: check before outreach"; then the
   rest folded under "Other scored companies".
+- Live run after the change (22 Dec): 123 stories, 93 rejected at Rubric 1, 27 researched, 5 ICP-fit
+  (Conduct 55, Maple 65, ORCA Computing 40, Solid 40, Stag 40). Hunter: 5 of 15 lookups, one address
+  (ORCA's Chief Security Officer). Possibly certified: Hercules, LiteLLM (trust centres linked).
+  Weak spots seen: B2B evidence for Solid and Stag is a thin sentence; ORCA sells quantum computers
+  (hardware, arguably not SaaS); no fit company had a /security or /trust page, so "not certified"
+  means "no claim found"; Claude's ORCA draft never named ORCA (caught as HIGH SEVERITY, send blocked).
 
 ## Deck gaps closed (21 Dec 2026, from the Session 2 and 3 decks; Session 1 PDF could not be rendered)
 - Trigger (components map, "daily cron 8 AM weekdays"): app.py `scheduler` runs the pipeline every
