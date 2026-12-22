@@ -193,6 +193,10 @@ Source: Session 2 deck, slide "The Evidence Map - Sprinto", and the components m
   to neondb_owner/neondb. DATABASE_URL also works and is cleaned (spaces, quotes, psql wrapper). If Neon
   fails or the value is wrong, the app falls back to SQLite and /live shows the reason in a banner.
   With Neon, leads, threads and the Google grant survive deploys and sleeps.
+- Demo state 22 Dec ~23:05 IST: discovery 121 stories, 29 researched, 3 ICP-fit (Conduct 55, Maple 65,
+  Solid 40). Conduct contact added by hand: JP Haas, Co-Founder (source conduct.ai/about, no email).
+  All 3 drafts clean (figures traced to evidence), approved and sent via Gmail to TEST_INBOX; 3 agent
+  threads open. Next: reply from info@dayoneconsulting.in to watch the agent answer / book.
 
 ## Deck gaps closed (21 Dec 2026, from the Session 2 and 3 decks; Session 1 PDF could not be rendered)
 - Trigger (components map, "daily cron 8 AM weekdays"): app.py `scheduler` runs the pipeline every
