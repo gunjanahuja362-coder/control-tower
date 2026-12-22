@@ -65,7 +65,10 @@ def enrich(lead, ladder, get=_get, budget=None):
             return f"Hunter.io: this run's {PER_RUN} lookups are used up; add the contact by hand."
         budget["left"] -= 1
     try:
-        data = get(API + "?" + urllib.parse.urlencode({"domain": lead["domain"], "api_key": key, "limit": 20}))
+        # 10 is the most the owner's plan returns per search (live error, 22 Dec 2026); ask for
+        # senior / executive people only, so those 10 are the ones the ladder can use
+        data = get(API + "?" + urllib.parse.urlencode({"domain": lead["domain"], "api_key": key, "limit": 10,
+                                                         "seniority": "senior,executive"}))
     except urllib.error.HTTPError as e:
         return f"Hunter.io failed (HTTP {e.code}: {_reason(e)}); contact unchanged."
     except Exception as e:

@@ -591,6 +591,8 @@ class Tower(unittest.TestCase):
                 lead = {"domain": f"a{i}.example", "band": "review", "contact": None, "flags": []}
                 note = hunter.enrich(lead, scoring.LADDER, get=lambda u: calls.append(u) or data, budget=budget)
             self.assertEqual(len(calls), 2)
+            self.assertIn("limit=10&", calls[0])  # the plan's maximum: 20 was refused with HTTP 400
+            self.assertIn("seniority=senior%2Cexecutive", calls[0])
             self.assertIn("used up", note)
             self.assertEqual(hunter.PER_RUN, 15)
 
