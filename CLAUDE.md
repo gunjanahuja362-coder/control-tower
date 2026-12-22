@@ -59,7 +59,7 @@ Python standard library only, vanilla JS, no build step.
     core/google.py    Google sign-in, Gmail, Calendar
     core/runner.py    agent threads: Gmail polling, tools, CRM, live page data
     core/agent.py     Session 4 agent (state object, tools, retry table, reply reading)
-    tests/test_all.py 42 tests
+    tests/test_all.py 44 tests
 
 API: GET /api/state (includes "run" progress and "schedule"), GET /api/daily-record.csv; POST /api/decide, /api/scrape (optional "discovered":
 candidate id), /api/discover (starts the background pipeline run; 409 if one is running), /api/contact,
@@ -187,7 +187,12 @@ Source: Session 2 deck, slide "The Evidence Map - Sprinto", and the components m
   logs to HubSpot when HUBSPOT_TOKEN is set (else a local "crm" record). A second reader (SECOND_MODEL,
   or keyword rules) labels every reply: the /live disagreement graph.
 - /live: the Session 5 eight panels, refreshes every 4 s. "Feed reply" there is for rehearsal and is
-  marked "typed on this page". Free plan: the Google grant is lost on every deploy/restart: sign in again.
+  marked "typed on this page".
+- Neon (22 Dec, VERIFIED on Render: /api/live store = neon): core/store.py NeonStore over Neon's HTTP SQL
+  endpoint. Render holds PGHOST (pooler host), PGPASSWORD (pasted by the owner); PGUSER/PGDATABASE default
+  to neondb_owner/neondb. DATABASE_URL also works and is cleaned (spaces, quotes, psql wrapper). If Neon
+  fails or the value is wrong, the app falls back to SQLite and /live shows the reason in a banner.
+  With Neon, leads, threads and the Google grant survive deploys and sleeps.
 
 ## Deck gaps closed (21 Dec 2026, from the Session 2 and 3 decks; Session 1 PDF could not be rendered)
 - Trigger (components map, "daily cron 8 AM weekdays"): app.py `scheduler` runs the pipeline every

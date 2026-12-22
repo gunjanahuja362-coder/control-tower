@@ -28,7 +28,7 @@ Status key: DONE · IN PROGRESS · TODO · BLOCKED (waiting on a key or a decisi
 | 1 | ICP rubric and profiles: Rubric 1 (news), Evidence Map (certified? B2B SaaS? stage?), Rubric 2 score, Rubric 3 contact ladder; at least 5 ICP-fit a run; uncertified first, "possibly certified" for review | S2 | DONE (strict B2B check pushed 22 Dec; live run pending) | nothing |
 | 2 | Find and score from news, job boards and the company site; public sources only | S2 | DONE | nothing |
 | 3 | Contact and email: ladder + Hunter.io (15 lookups a run, ICP-fit only) | S2 | DONE | nothing (key is on Render) |
-| 4 | Database: move from SQLite (wiped on every Render deploy) to **Neon Postgres** | S3/S4 | TODO | Neon connection string |
+| 4 | Database: move from SQLite (wiped on every Render deploy) to **Neon Postgres** | S3/S4 | DONE 22 Dec (verified on Render) | PGHOST + PGPASSWORD on Render |
 | 5 | **Google OAuth login** for the dashboard (only listed emails get in) | owner | BUILT 22 Dec (app.py /login, /auth/*; sessions 12 h; AUTH=off escape); verify on Render | keys on Render 22 Dec |
 | 6 | Draft -> human edit -> **send via Gmail** to the demo inbox info@dayoneconsulting.in, company name kept in the body; at least 3 sends | S3/S5 | BUILT 22 Dec: approve sends through Gmail API with the owner's sign-in grant; the send becomes an agent thread | Gmail account to send from (same Google client) |
 | 7 | Feedback loop: store edits, feed them into later drafts, **learning graph** (disagreement per draft over time) | S3 | PARTLY (edits stored, retrieval, weekly score; no per-draft graph yet) | nothing |
