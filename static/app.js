@@ -286,7 +286,8 @@ function render() {
 
 document.addEventListener("click", async e => {
   const nav = e.target.closest('a[href^="/"]');
-  if (nav) { e.preventDefault(); history.pushState({}, "", nav.href); return render(); }
+  // only the screens this page draws; /live and /evals are their own pages
+  if (nav && ["/", "/leads", "/review", "/memory", "/metrics", "/outcomes"].includes(nav.pathname)) { e.preventDefault(); history.pushState({}, "", nav.href); return render(); }
   const pick = e.target.closest("[data-pick]");
   if (pick) { current = +pick.dataset.pick; return render(); }
   const act = e.target.closest("[data-act]")?.dataset.act;

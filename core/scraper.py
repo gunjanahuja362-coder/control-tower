@@ -145,7 +145,8 @@ class _Page(html.parser.HTMLParser):
             self.footer.append(data)  # certifications often live in the footer; CSS and JS do not
 
 
-SHORT_KEEP = re.compile(r"SOC ?2|ISO ?27001|GDPR|HIPAA|certif|attestation|Series [A-C]|CISO|CTO|CEO|Founder|Head of|VP |Director|engineer|compliance|security|enterprise|SSO", re.I)
+SHORT_KEEP = re.compile(r"SOC ?2|ISO ?27001|GDPR|HIPAA|certif|attestation|Series [A-C]|CISO|CTO|CEO|Founder|Head of|VP |Director|engineer|compliance|security|enterprise|SSO"
+                        r"|team of \d|\d[\d,]*\+? (?:employees|people|team members|staff)\b", re.I)  # eval ICP-23: short headcount lines
 TITLE_LINE = re.compile(r"^(?:Co[- ]?)?Founder|^CEO|^CTO|^CISO|^Chief |^Head of|^VP|^Director", re.I)
 PERSON = re.compile(r"[A-Z][a-z'\-]+(?: [A-Z][a-z'\-]+){1,2}")
 

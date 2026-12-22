@@ -31,7 +31,36 @@ from core.scraper import domain_of  # noqa: E402
 from core.store import open_store  # noqa: E402
 
 PAGES = {"/", "/leads", "/review", "/memory", "/metrics", "/outcomes"}
-STATIC = {"/app.js": "text/javascript", "/app.css": "text/css", "/live.js": "text/javascript"}
+STATIC = {"/app.js": "text/javascript", "/app.css": "text/css", "/live.js": "text/javascript", "/evals.js": "text/javascript"}
+EVALS = {"running": False, "error": None}
+
+
+def run_evals(store):
+    """The Session 5 harness in its OWN process: some cases swap Gmail / Calendar / scraper functions for
+    fakes, which must never happen inside the server that runs the real agent. Results go to the store."""
+    import subprocess
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GMAIL_REFRESH_TOKEN", "HUBSPOT_TOKEN", "DATABASE_URL", "PGHOST", "PGPASSWORD", "GOOGLE_CLIENT_SECRET")}
+    out = ROOT / "evals" / "results.json"
+    try:
+        p = subprocess.run([sys.executable, str(ROOT / "evals" / "run.py")], cwd=str(ROOT), env=env,
+                           capture_output=True, text=True, timeout=900)
+        if not out.exists():
+            raise RuntimeError((p.stderr or p.stdout)[-300:])
+        result = json.loads(out.read_text(encoding="utf-8"))
+        store.put("meta", "evals", dict(result, id="evals", source="run on this server"))
+        EVALS["error"] = None
+    except Exception as e:
+        EVALS["error"] = f"{type(e).__name__}: {e}"[:300]
+    finally:
+        EVALS["running"] = False
+
+
+def evals_state(store):
+    latest = store.get("meta", "evals")
+    if not latest and (ROOT / "evals" / "results.json").exists():
+        latest = dict(json.loads((ROOT / "evals" / "results.json").read_text(encoding="utf-8")), source="committed run")
+    return {"running": EVALS["running"], "error": EVALS["error"], "latest": latest}
 LOCK = threading.Lock()  # one decision at a time: no double sends
 
 
@@ -353,6 +382,12 @@ def post(store, path, b):
         return {"ok": True, "reading": r}
     if path == "/api/poll":
         return {"ok": True, "handled": runner.poll(store)}
+    if path == "/api/evals/run":
+        if EVALS["running"]:
+            raise Problem("Evals are already running.", 409)
+        EVALS["running"] = True
+        threading.Thread(target=run_evals, args=(store,), daemon=True).start()
+        return {"ok": True, "started": True}
     if path == "/api/resolve":
         th = store.get("threads", str(b.get("thread", "")))
         if not th:
@@ -526,6 +561,10 @@ def make_server(store, port=8000, host="127.0.0.1"):
                 return self.auth(path)
             if path == "/live":
                 return self.reply(200, (ROOT / "static/live.html").read_bytes(), "text/html")
+            if path == "/evals":
+                return self.reply(200, (ROOT / "static/evals.html").read_bytes(), "text/html")
+            if path == "/api/evals":
+                return self.reply(200, evals_state(store))
             if path == "/api/live":
                 return self.reply(200, dict(runner.live(store), user=self.user(), auth=auth_on()))
             if path in PAGES:

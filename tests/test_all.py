@@ -218,6 +218,24 @@ class Tower(unittest.TestCase):
         self.assertTrue(self.store.get("suppressed", "finedge.example"))
         self.assertEqual(self.store.all("crm")[0]["system"], "local")
 
+    def test_eval_table_passes(self):
+        """The Session 5 eval table (evals/cases.py) on fresh synthetic data: every case passes."""
+        from evals import run as harness
+        result = harness.run(seed=12345)
+        failed = [(r["id"], r["observed"][:120]) for r in result["results"] if not r["passed"]]
+        self.assertEqual(failed, [])
+        self.assertGreaterEqual(len(result["results"]), 60)
+        for r in result["results"]:
+            self.assertTrue(r["input"] and r["expected"] and r["assertion"] and r["severity"] in ("Critical", "High", "Low"))
+
+    def test_evals_page_and_api(self):
+        code, _, page = self.get("/evals")
+        self.assertEqual(code, 200)
+        self.assertIn(b"/evals.js", page)
+        code, _, r = self.get("/api/evals")
+        self.assertEqual(code, 200)
+        self.assertIn("running", json.loads(r))
+
     def test_contact_without_email_needs_public_source(self):
         lead = self.store.get("leads", "shiptrack.example")
         lead["contact"] = None

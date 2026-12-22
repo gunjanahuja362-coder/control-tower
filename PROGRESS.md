@@ -37,7 +37,7 @@ Status key: DONE · IN PROGRESS · TODO · BLOCKED (waiting on a key or a decisi
 | 10 | **Google Calendar**: free/busy check and invite in IST | S4 | DONE 22 Dec: real event Thu 24 Dec 3 PM IST booked with Meet link and invite | calendar scope on the Google client |
 | 11 | **CRM**: write the meeting and outcome to HubSpot (or Zoho) | S4 | PARTLY: local CRM record verified; HubSpot built but untested (no token) | HubSpot private-app token |
 | 12 | **Live page** (8 panels): ICP-fit companies, review and send, counters, conversations, agent's reading, action log (incl. "chose not to reply"), meetings, disagreement score; updates without refresh | S5 | DONE 22 Dec (verified with real data) | nothing |
-| 13 | **Evals**: test table (ICP match, reply meaning, four tool failures) with Critical/High/Low severity, harness, report | S5 | TODO | nothing |
+| 13 | **Evals**: test table (ICP match, reply meaning, four tool failures) with Critical/High/Low severity, harness, report | S5 | DONE 22 Dec: 68 cases, harness, report, /evals page; first run 52/68 -> 7 defects fixed -> 68/68 | nothing |
 | 14 | Docs and demo script: full flow, decisions + proof metrics for the pitch | S1/S5 | TODO | nothing |
 
 ## Decision on hard rule 1: DECIDED 22 Dec (auto-reply to the demo inbox only; CRM = HubSpot)
@@ -72,3 +72,4 @@ your Gmail added as a test user; scopes openid, email, gmail.send, gmail.modify,
 
 - 22 Dec: Google Cloud project "Sprinto Control Tower" made (Gmail + Calendar APIs, consent screen in Testing with the owner as test user, web client with the Render and 127.0.0.1:8000 callbacks). Render env: GOOGLE_CLIENT_ID/SECRET (pasted by the owner), ALLOWED_EMAILS, TEST_INBOX, GOOGLE_REDIRECT_URI, GMAIL_SENDER. Built sign-in, Gmail send/read, Calendar, CRM, /live; 42 tests pass. Not yet verified against real Google.
 - 22 Dec 23:18: Neon live; full agent loop verified on Render (Maple thread: reply, 3 slots, confirm, Calendar booking, confirmation, CRM). Left: 7 learning graph, 13 evals, 14 demo script; HubSpot token optional.
+- 22 Dec 23:59: evals built (68 cases). First run 52/68 (Critical 15/15); fixed soft-no, Thursday-afternoon counter-proposal, signature footer, follow-up loop (72 h, max 1), short headcount lines, IPO reject. 68/68 on five seeds; 46 unit tests pass.

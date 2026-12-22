@@ -61,6 +61,10 @@ BUSINESS_BUYER = re.compile(r"\b(?:(?i:B2B|SaaS|enterprises?|businesses|companie
                             r"|IT teams?|HR teams?)\b")
 
 
+PUBLIC = re.compile(r"\b(IPO|DRHP|initial public offering|listed on (?:the )?(?:NSE|BSE|NYSE|Nasdaq)|goes public|going public"
+                    r"|public listing|SPAC)\b", re.I)
+
+
 def rubric1(event, age_days, excluded):
     """Rubric 1 gate on a funding event. Returns (passes, reason): the reason is shown either way."""
     text = f"{event.get('headline', '')} {event.get('description', '')}"
@@ -68,6 +72,8 @@ def rubric1(event, age_days, excluded):
         return False, "Existing Sprinto customer (public case study): never researched."
     if age_days is not None and age_days > MAX_AGE_DAYS:
         return False, f"Funded more than 18 months ago ({age_days} days)."
+    if PUBLIC.search(text) and event["stage"] not in ("Series A", "Series B", "Series C"):  # eval ICP-09: an IPO is a hard reject even when the news also says SaaS
+        return False, f"Public or listing company (the news says “{PUBLIC.search(text).group(0)}”): outside Series A to C."
     if event["stage"] == "Seed":
         return False, "Seed / pre-Series A: outside Series A to C."
     if (event["stage"] or "Series A") > "Series C":

@@ -17,7 +17,9 @@ Design feel: calm, high-trust operational tool. Never an auto-send machine or a 
 1. Nothing sends without an explicit human approval. Exception (owner's decision, 22 Dec 2026, for
    Demo Day): the agent's REPLIES in an existing thread send on their own, but only to TEST_INBOX
    (info@dayoneconsulting.in), each one logged; first emails still need a click; "maybe / unclear"
-   replies go to a human.
+   replies go to a human. The owner's flow also has "the agent handles follow-ups": ONE follow-up in
+   the same thread after 72 h of silence, same limits (TEST_INBOX only, logged), never to a suppressed
+   or closed thread.
 2. Outward mail uses Gmail OAuth only and goes only to `TEST_INBOX` (lab mode). Never to a prospect.
 3. Resend is for internal review-queue alerts only.
 4. Never research, draft for, or email an existing customer or excluded domain. Checked again at send.
@@ -59,7 +61,8 @@ Python standard library only, vanilla JS, no build step.
     core/google.py    Google sign-in, Gmail, Calendar
     core/runner.py    agent threads: Gmail polling, tools, CRM, live page data
     core/agent.py     Session 4 agent (state object, tools, retry table, reply reading)
-    tests/test_all.py 44 tests
+    tests/test_all.py 46 tests
+    evals/            Session 5 eval table (cases.py), harness (run.py), REPORT.md, FINDINGS.md; /evals page
 
 API: GET /api/state (includes "run" progress and "schedule"), GET /api/daily-record.csv; POST /api/decide, /api/scrape (optional "discovered":
 candidate id), /api/discover (starts the background pipeline run; 409 if one is running), /api/contact,
@@ -203,6 +206,23 @@ Source: Session 2 deck, slide "The Evidence Map - Sprinto", and the components m
   interested: a disagreement on the graph); the agent checked Calendar and offered 3 slots in the same
   thread in 31 s. "Thursday 24 Dec at 3:00 PM IST works" read as confirms_time: Calendar event booked
   with a Meet link and invite to TEST_INBOX, confirmation email sent, local CRM record written.
+
+## Evals (Session 5, built 22 Dec 2026)
+- evals/cases.py: 68 cases, each with Input, Expected behaviour, Assertion, Severity (Critical/High/Low):
+  ICP match (Rubric 1 news + Evidence Map on a local synthetic site), reply meaning, scheduling, the four
+  tool failure modes (slide 18), follow-up loop, guardrails (TEST_INBOX only, suppression, exclusion,
+  draft checks, human gate). All run the real code; synthetic data is regenerated from a seed per run.
+- evals/run.py: harness; `--failed` reruns only failed cases with fresh data; REPORT.md + results.json;
+  exit 1 if a Critical case fails. Unit test test_eval_table_passes runs the whole table.
+- /evals page + "Run evals now": runs the harness in a SEPARATE process (cases swap Gmail/Calendar/scraper
+  functions for fakes; never inside the server running the real agent); result saved in meta/evals.
+  On Render the reply cases use the Claude reader (production); locally the keyword reader.
+- First run 52/68 (Critical 15/15). Fixed: soft no -> maybe (RPL-05), day/time = counter-proposal so the
+  calendar is checked (RPL-11), signatures/unsubscribe footers stripped (RPL-12), follow-up loop built
+  (FUP), short headcount lines kept so <50 people gets CTO/Founder (ICP-23), IPO/DRHP hard reject (ICP-09).
+  Now 68/68 on five seeds. Details: evals/FINDINGS.md.
+- Decisions forced by the evals: 548 days inside / 549 out; size not a gate (stage is the proxy; <50
+  changes the contact); insufficient B2B info -> manual review; follow-up window 72 h inclusive, max 1.
 
 ## Deck gaps closed (21 Dec 2026, from the Session 2 and 3 decks; Session 1 PDF could not be rendered)
 - Trigger (components map, "daily cron 8 AM weekdays"): app.py `scheduler` runs the pipeline every

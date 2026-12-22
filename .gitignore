@@ -4,3 +4,4 @@ tower.db-*
 outbox/
 __pycache__/
 *.pyc
+evals/.outbox/
