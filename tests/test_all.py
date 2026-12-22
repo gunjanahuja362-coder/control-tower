@@ -512,6 +512,26 @@ class Tower(unittest.TestCase):
         finally:
             os.environ.pop("HUNTER_API_KEY", None)
 
+    def test_b2b_check_is_strict(self):
+        from core import scoring
+        pg = lambda t, u="https://x.com/": {u: {"text": t, "links": []}}
+        yes = lambda t, c=None, u="https://x.com/": scoring.b2b_evidence(pg(t, u), c)[0]
+        no = lambda t, c=None: scoring.b2b_evidence(pg(t), c)[1]
+        # real phrasings that count
+        self.assertTrue(yes("Reconciliation software that finance teams use to close the books in days."))
+        self.assertTrue(yes("Conduct | The agentic platform for high-velocity enterprise IT"))
+        self.assertTrue(yes("lemlist is built for sales and growth teams who want to close deals.", "lemlist"))
+        self.assertTrue(yes("Enterprise adds SSO, RBAC, audit logs, and support on top."))
+        # thin sentences seen live (Solid, Stag) do not count
+        self.assertFalse(yes("Six recruiting agencies want our tool for saving profiles."))
+        self.assertFalse(yes("Teams and agents should work together."))
+        # a blog or job page is not a product description
+        self.assertFalse(yes("Contract software for legal teams.", u="https://x.com/blog/post"))
+        # hardware in the homepage title is a NO, with the reason
+        n = no("Photonic Quantum Computers for AI | ORCA Computing\nmore")
+        self.assertEqual(n["why"], "hardware")
+        self.assertIsNone(no("Make your hardware easier to sell.\nSoftware for brands."))
+
     def test_evidence_map_from_the_deck(self):
         """Session 2, "The Evidence Map - Sprinto": each question, its pages, limit, fallback and short-circuit."""
         def run(site, **kw):

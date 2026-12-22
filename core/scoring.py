@@ -55,8 +55,9 @@ PRODUCT = r"\b(SaaS|software|platform|APIs?|tool(?:s|kit)?|app|solutions?|suite|
 BIZ_BUYER = (r"\b(B2B|businesses|companies|enterprises?|organi[sz]ations|teams|startups|scale-?ups|banks|lenders"
              r"|insurers|fintechs|merchants|retailers|brands|developers|engineers|employers|manufacturers"
              r"|hospitals|health systems|law firms|agencies|governments?|CFOs?|CISOs?|CTOs?|(?-i:IT)|MSPs"
-             r"|(?:sales|finance|HR|security|compliance|legal|ops|operations|support|revenue|GTM|data|product"
-             r"|engineering|marketing|procurement|risk) (?:teams?|leaders?|leadership|departments?))\b")
+             r"|(?:a|your|every) (?:company|business|organi[sz]ation)"
+             r"|(?:sales|finance|HR|security|compliance|legal|ops|operations|support|revenue|GTM|data|product|growth"
+             r"|platform|engineering|marketing|procurement|risk)(?: and \w+)? (?:teams?|leaders?|leadership|departments?))\b")
 # "Our team of 140+ is composed of experts in ... workflow": the company's own staff, not its buyer
 OWN_STAFF = re.compile(r"\b(?:our|the) (?:team|people|employees|staff|founders)\b|\bwe(?:'re| are) (?:a team|hiring)\b", re.I)
 # a NO: the homepage sells to people, not businesses (Evidence Map short-circuit: disqualify and stop)
@@ -71,20 +72,73 @@ JOB_LINK = re.compile(r"(?:/(?:jobs?|careers?|positions|openings|roles)/[^/?#]+|
                       r"lever\.co/[^/]+/[0-9a-f-]{8,}|ashbyhq\.com/[^/]+/[0-9a-f-]{8,}|workable\.com/.+/j/)", re.I)
 
 
-def b2b_evidence(pages):
-    """(yes, no): a sentence naming a product and a business buyer, or a consumer-only signal."""
+# Tightened 22 Dec 2026 (owner: "tighten the check"): a product word and a buyer anywhere in one sentence
+# let through "Six recruiting agencies want our tool ...", "Teams and agents should be able to explore ...",
+# and a quantum-computer maker. Now the sentence must SAY who buys the software, on a page that describes
+# the product, and must not be about hardware.
+SOFTWARE = (r"(?:\b(?:SaaS|software|platform|APIs?|app|application|suite|dashboard|copilot|tool(?:s|kit)?)\b"
+            r"|\b(?:AI|agentic|automation) (?:agents?|platform|assistant|copilot|software|layer)\b"
+            r"|\bAI\b(?= (?:\w+ ){0,2}for\b))")  # "Sovereign AI for a company"
+# an Enterprise plan sold with SSO / SCIM / audit logs is enterprise SaaS in the company's own words
+ENTERPRISE_FEATURES = re.compile(r"\benterprise\b[^.;!?]{0,80}\b(?:SSO|SAML|SCIM|RBAC|audit logs?)\b"
+                                 r"|\b(?:SSO|SAML|SCIM|RBAC|audit logs?)\b[^.;!?]{0,80}\benterprise\b", re.I)
+B2B_PHRASES = [
+    re.compile(rf"{SOFTWARE}[^.;:!?]{{0,60}}?\b(?:for|built for|designed for|made for|purpose-built for|helps?|helping"
+               rf"|enables?|empowers?|lets|used by|trusted by|loved by|that gives)\b[^.;:!?]{{0,40}}?{BIZ_BUYER}", re.I),
+    re.compile(rf"{BIZ_BUYER}[^.;:!?]{{0,50}}?\b(?:use|uses|run on|runs on|trust|rely on|relies on|choose|build on"
+               rf"|automate [\w ]{{1,25}} with|manage [\w ]{{1,25}} with)\b[^.;:!?]{{0,50}}?{SOFTWARE}", re.I),
+    re.compile(rf"{SOFTWARE}[^.;:!?]{{0,40}}?\b(?:that|which)\b[^.;:!?]{{0,25}}?{BIZ_BUYER}[^.;:!?]{{0,20}}?"
+               rf"\b(?:use|uses|run|trust|rely on|love|need)\b", re.I),
+    re.compile(r"\b(?:B2B (?:SaaS|software|platform)|enterprise (?:SaaS|software)|SaaS (?:platform|company|solution) for)\b", re.I),
+]
+# only pages that describe the product: not blog posts, stories, job ads or press
+DESCRIPTION_PAGE = re.compile(r"^/?$|^/(?:products?|platform|solutions?|about|company|pricing|features|use-?cases?"
+                              r"|industr\w*|why\b|enterprise|how-it-works|overview)", re.I)
+HARDWARE = re.compile(r"\b(?:quantum (?:computers?|computing|processors?|hardware)|hardware|semiconductors?|chips?"
+                      r"|robots?|robotics|drones?|satellites?|rockets?|sensors?|batter(?:y|ies)|electric vehicles?"
+                      r"|medical devices?|wearables?|turbines?|reactors?|lab-grown)\b", re.I)
+NOT_HARDWARE = re.compile(r"\b(?:no|without|any|existing) (?:new )?hardware\b|hardware-agnostic", re.I)
+
+
+def _description_pages(pages):
     for url, page in pages.items():
+        path = urllib.parse.urlsplit(url).path if url.startswith("http") else "/jobs"
+        if DESCRIPTION_PAGE.search(path):
+            yield url, page
+
+
+def b2b_evidence(pages, company=None):
+    """(yes, no). Yes: a sentence on a product-description page that says software (or the company, by
+    name) is for, or used by, a business buyer; or an Enterprise plan with SSO / audit logs.
+    No: the homepage sells to people, or its title / a "we build" sentence describes hardware."""
+    phrases = list(B2B_PHRASES)
+    if company and len(company) >= 3:  # "lemlist is built for sales and growth teams"
+        name = re.escape(company)
+        phrases += [re.compile(rf"\b{name}\b[^.;:!?]{{0,30}}?\b(?:is built for|is designed for|is made for|is the \w+(?: \w+)? for"
+                               rf"|helps|gives|lets|enables|empowers)\b[^.;:!?]{{0,40}}?{BIZ_BUYER}", re.I),
+                    re.compile(rf"{BIZ_BUYER}[^.;:!?]{{0,50}}?\b(?:use|uses|run|runs|trust|rely on|choose)\b"
+                               rf"[^.;:!?]{{0,50}}?\b(?:with|on)? ?{name}\b", re.I)]
+    phrases.append(ENTERPRISE_FEATURES)
+    for url, page in _description_pages(pages):
         for s in sentences(page["text"]):
-            if len(s) > 400 or NOT_BUYERS.search(s) or OWN_STAFF.search(s):
+            if len(s) > 300 or NOT_BUYERS.search(s) or OWN_STAFF.search(s) or re.match(r"^[\"“‘']", s) \
+                    or (HARDWARE.search(s) and not NOT_HARDWARE.search(s)):
                 continue
-            p, b = re.search(PRODUCT, s, re.I), re.search(BIZ_BUYER, s, re.I)
-            if p and b:
-                return {"quote": excerpt(s, b), "url": url}, None
+            m = next(filter(None, (p.search(s) for p in phrases)), None)
+            if m:
+                return {"quote": excerpt(s, m), "url": url}, None
     for url, page in pages.items():
         for s in sentences(page["text"]):
             m = CONSUMER_BUYER.search(s)
             if m:
                 return None, {"quote": excerpt(s, m), "url": url}
+    for url, page in list(pages.items())[:1]:  # the homepage title, or "we build ... hardware"
+        title = page["text"].split("\n", 1)[0]
+        for s in [title] + [x for x in sentences(page["text"]) if re.search(
+                r"\bwe (?:build|make|design|manufacture|develop)\b", x, re.I)]:
+            m = HARDWARE.search(s)
+            if m and not NOT_HARDWARE.search(s) and not re.search(rf"{SOFTWARE}[^.]{{0,40}}for", s, re.I):
+                return None, {"quote": excerpt(s, m), "url": url, "why": "hardware"}
     return None, None
 
 
@@ -173,7 +227,7 @@ def extract(pages, company=None):
         if m:
             stage = {"value": "Series " + m.group(1), "url": url}
             break
-    b2b, not_b2b = b2b_evidence(pages)
+    b2b, not_b2b = b2b_evidence(pages, company)
     return {"signals": signals, "certified": cert, "cert_badge": badge, "stage": stage,
             "b2b_saas": b2b, "not_b2b": not_b2b}
 
@@ -482,7 +536,8 @@ def finalise(lead, failed=None):
         flags.append(f"{lead['stage']} is outside Series A to C.")
     elif lead.get("not_b2b") and not lead.get("b2b_saas") and "b2b_saas" in lead:
         lead["band"] = "drop"
-        flags.append(f"Not B2B SaaS: disqualified (the site sells to people: “{lead['not_b2b']['quote'][:120]}”).")
+        what = "describes hardware" if lead["not_b2b"].get("why") == "hardware" else "sells to people"
+        flags.append(f"Not B2B SaaS: disqualified (the site {what}: “{lead['not_b2b']['quote'][:120]}”).")
     else:
         hold = []
         if lead.get("cert_badge"):

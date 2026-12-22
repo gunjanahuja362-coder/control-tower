@@ -53,7 +53,7 @@ Python standard library only, vanilla JS, no build step.
     seed.py           invented demo data on .example domains
     ingest.py         batch run over domains.txt (for a scheduler)
     gmail_auth.py     one-time Gmail OAuth token
-    tests/test_all.py 34 tests
+    tests/test_all.py 35 tests
 
 API: GET /api/state (includes "run" progress and "schedule"), GET /api/daily-record.csv; POST /api/decide, /api/scrape (optional "discovered":
 candidate id), /api/discover (starts the background pipeline run; 409 if one is running), /api/contact,
@@ -157,6 +157,16 @@ Source: Session 2 deck, slide "The Evidence Map - Sprinto", and the components m
   Weak spots seen: B2B evidence for Solid and Stag is a thin sentence; ORCA sells quantum computers
   (hardware, arguably not SaaS); no fit company had a /security or /trust page, so "not certified"
   means "no claim found"; Claude's ORCA draft never named ORCA (caught as HIGH SEVERITY, send blocked).
+
+## Stricter B2B check (22 Dec 2026, owner: "tighten the check")
+- B2B yes only from a product-description page (home, product, platform, solutions, about, pricing,
+  features, use cases...), never a blog or job page, and only from a sentence where software (or the
+  company by name) is FOR / USED BY a business buyer ("software that finance teams use", "lemlist is
+  built for sales teams", "teams at X use Y"), or an Enterprise plan with SSO / SCIM / audit logs.
+- B2B NO when the homepage title or a "we build/make" sentence names hardware (quantum computers,
+  chips, robots, drones, satellites, batteries, medical devices...), reason "the site describes hardware".
+- Replay of the 22 Dec companies: ORCA (quantum computers), Artly (robot school), GenWorks (medical
+  devices) now NO; Stag's thin line no longer counts (manual review); Conduct, Maple, Solid still yes.
 
 ## Deck gaps closed (21 Dec 2026, from the Session 2 and 3 decks; Session 1 PDF could not be rendered)
 - Trigger (components map, "daily cron 8 AM weekdays"): app.py `scheduler` runs the pipeline every
