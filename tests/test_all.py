@@ -252,6 +252,9 @@ class Tower(unittest.TestCase):
                 self.assertEqual(st.database_url(pasted), (u, None))
             self.assertIsNone(st.database_url("ep-x.neon.tech")[0])
             self.assertIn("postgresql://", st.database_url("ep-x.neon.tech")[1])
+            self.assertIsNone(st.url_from_parts({"PGHOST": "ep-x.neon.tech"}))
+            self.assertEqual(st.url_from_parts({"PGHOST": " ep-x.neon.tech ", "PGPASSWORD": "npg_a/b "}),
+                             "postgresql://neondb_owner:npg_a%2Fb@ep-x.neon.tech/neondb?sslmode=require")
         finally:
             st.NeonStore._sql = old
             os.environ.pop("DATABASE_URL", None)

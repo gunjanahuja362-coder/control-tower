@@ -157,8 +157,21 @@ def database_url(raw):
     return v, None
 
 
+def url_from_parts(env=os.environ):
+    """Build the Neon URL from PGHOST, PGUSER, PGDATABASE and PGPASSWORD (the standard Postgres names),
+    so the password can be pasted alone. Returns None unless host and password are both set."""
+    host, pw = (env.get("PGHOST") or "").strip(), (env.get("PGPASSWORD") or "").strip()
+    if not (host and pw):
+        return None
+    user = urllib.parse.quote((env.get("PGUSER") or "neondb_owner").strip(), safe="")
+    db = (env.get("PGDATABASE") or "neondb").strip()
+    return f"postgresql://{user}:{urllib.parse.quote(pw, safe='')}@{host}/{db}?sslmode=require"
+
+
 def open_store(path=None):
     url, problem = database_url(os.getenv("DATABASE_URL"))
+    if not url and url_from_parts():
+        url, problem = url_from_parts(), None
     if "DATABASE_URL" in os.environ and not url and not problem:
         problem = "DATABASE_URL is empty (paste the Neon connection string)"
     if problem:
