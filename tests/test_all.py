@@ -247,6 +247,11 @@ class Tower(unittest.TestCase):
             self.assertEqual(st.NeonStore("postgresql://u:p@ep-x.neon.tech/db").all("leads"), [{"x": 1}])
             n.delete("leads", "a")
             self.assertEqual((n.all("leads"), rows), ([], {}))
+            u = "postgresql://u:p@ep-x.neon.tech/db"
+            for pasted in (f" {u} ", f"'{u}'", f"psql '{u}'", f'"{u}"'):
+                self.assertEqual(st.database_url(pasted), (u, None))
+            self.assertIsNone(st.database_url("ep-x.neon.tech")[0])
+            self.assertIn("postgresql://", st.database_url("ep-x.neon.tech")[1])
         finally:
             st.NeonStore._sql = old
             os.environ.pop("DATABASE_URL", None)

@@ -144,14 +144,33 @@ def _doc(v):
     return json.loads(v) if isinstance(v, str) else v
 
 
+def database_url(raw):
+    """Clean what people paste: spaces, quotes, a psql '...' wrapper. Returns (url, problem)."""
+    v = (raw or "").strip()
+    if v.lower().startswith("psql"):
+        v = v[4:].strip()
+    v = v.strip("'\"").strip()
+    if not v:
+        return None, None
+    if not v.startswith(("postgres://", "postgresql://")):
+        return None, "DATABASE_URL is set but does not start with postgresql:// (copy the connection string again)"
+    return v, None
+
+
 def open_store(path=None):
-    if os.getenv("DATABASE_URL", "").startswith(("postgres://", "postgresql://")):
+    url, problem = database_url(os.getenv("DATABASE_URL"))
+    if "DATABASE_URL" in os.environ and not url and not problem:
+        problem = "DATABASE_URL is empty (paste the Neon connection string)"
+    if problem:
+        STATUS["fallback"] = problem + "; data is NOT persistent"
+    if url:
         try:
-            return NeonStore(os.environ["DATABASE_URL"])
+            return NeonStore(url)
         except Exception as e:  # never take the app down: say so loudly and keep working on SQLite
             import sys
-            print(f"Neon unavailable ({type(e).__name__}: {getattr(e, 'code', '')}); using SQLite", file=sys.stderr)
-            STATUS["fallback"] = f"Neon unavailable ({type(e).__name__}); data is NOT persistent"
+            detail = getattr(e, "code", "") or getattr(e, "reason", "")
+            print(f"Neon unavailable ({type(e).__name__} {detail}); using SQLite", file=sys.stderr)
+            STATUS["fallback"] = f"Neon unavailable ({type(e).__name__} {detail}); data is NOT persistent"
     if os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_KEY"):
         return SupabaseStore(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
     STATUS.setdefault("store", "sqlite")
