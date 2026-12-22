@@ -134,6 +134,10 @@ Source: Session 2 deck, slide "The Evidence Map - Sprinto", and the components m
   after "Shop Now"), Serval and Everstage "possibly certified" (trust centre linked) so held for a
   human, Crux B2B unanswered (its pages say "we advise, arrange, and invest": a capital firm) so manual
   review, decentro/bureau B2B yes. Known limit: B2B wording is pattern-matched; expect some manual reviews.
+- Live run on Render after the change (22 Dec): 49 stories, 39 rejected at Rubric 1 (Acko and Prozo
+  among them), 6 scored, 2 need a website, 2 unreadable. ICP-fit: 1 (Supertake, B2B yes, stage not
+  confirmed); Hunter used 1 of 15 lookups and had nobody on the ladder there. Serval held for a human
+  (trust.serval.com linked). No draft was created, because no ICP-fit lead had a contact.
 
 ## Deck gaps closed (21 Dec 2026, from the Session 2 and 3 decks; Session 1 PDF could not be rendered)
 - Trigger (components map, "daily cron 8 AM weekdays"): app.py `scheduler` runs the pipeline every
