@@ -199,13 +199,15 @@ document.addEventListener("submit", async e => {
   try { const r = await api("/api/simulate-reply", { thread: f.dataset.id, text }); f.text.value = ""; f.text.blur(); toast("Agent read it as: " + r.reading.label); L = await api("/api/live"); render(); }
   catch (err) { toast(err.message, true); f.querySelector("button").disabled = false; }
 });
-document.addEventListener("click", async e => {
-  if (e.target.closest("#run-discovery")) {
+// pointerdown, not click: the page redraws every 4 s, and a redraw between press and release loses a click
+document.addEventListener("pointerdown", async e => {
+  if (e.target.closest("#run-discovery") && !e.target.disabled) {
     e.target.disabled = true;
     try { await api("/api/discover", {}); toast("Discovery started: watch the shortlist fill."); L = await api("/api/live"); render(); }
     catch (err) { toast(err.message, true); e.target.disabled = false; }
-    return;
   }
+});
+document.addEventListener("click", async e => {
   const b = e.target.closest("button.resolve"); if (!b) return;
   try { await api("/api/resolve", { thread: b.dataset.id }); L = await api("/api/live"); render(); } catch (err) { toast(err.message, true); }
 });
