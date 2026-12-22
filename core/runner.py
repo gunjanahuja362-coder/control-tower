@@ -202,8 +202,11 @@ def poll(store):
                     continue
                 th["seen"].append(m["id"])
                 changed = True
-                if me and me in m["from"].lower():
-                    continue  # our own message (sent from Gmail by hand)
+                # the agent's own sends are already in "seen"; a message typed by hand from the sender's
+                # Gmail counts as the prospect's reply in lab mode (owner, 22 Dec: "mail it from Gmail
+                # to info"), unless SELF_REPLIES=off
+                if me and me in m["from"].lower() and os.getenv("SELF_REPLIES", "on") == "off":
+                    continue
                 th["last_message_id"] = m["message_id"] or th.get("last_message_id")
                 if th["status"] != "open":
                     th["messages"].append({"dir": "in", "at": agent.now_ist().isoformat(), "body": m["body"]})

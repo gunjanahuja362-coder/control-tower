@@ -185,6 +185,7 @@ class Tower(unittest.TestCase):
         self.post("/api/decide", {"id": "finedge.example", "action": "approve", "confirm": True})
         th = self.store.all("threads")[0]
         th["gmail_thread"] = "g1"
+        th["seen"].append("m-me")                                        # the first email, as sent by the app
         self.store.put("threads", th["id"], th)
         sent, booked = [], []
         fake = {"ready": lambda scope="gmail.send": True, "grant": lambda: {"email": "me@gmail.com"},
@@ -200,6 +201,11 @@ class Tower(unittest.TestCase):
                 setattr(google, k, v)
             self.assertEqual(runner.poll(self.store), 1)
             self.assertEqual(runner.poll(self.store), 0)                  # each message read once
+            msgs = google.thread_messages("g1") + [
+                {"id": "m-hand", "from": "Me <me@gmail.com>", "message_id": "<d>", "at": 4, "body": "typed by hand"}]
+            google.thread_messages = lambda tid: msgs
+            runner.poll(self.store)                                         # hand reply from own Gmail is read
+            self.assertIn("typed by hand", [m["body"] for m in self.store.get("threads", th["id"])["messages"]])
         finally:
             for k, v in saved.items():
                 setattr(google, k, v)
