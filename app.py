@@ -64,7 +64,7 @@ def state(store):
     return {"leads": leads, "drafts": drafts, "exclusions": store.all("exclusions"),
             "corrections": sorted(store.all("corrections"), key=lambda c: c["created_at"], reverse=True),
             "metrics": metrics.report(reviews), "rules": drafting.RULES, "score_floor": drafting.SCORE_FLOOR,
-            "schedule": dict(SCHEDULE), "hunter": bool(os.getenv("HUNTER_API_KEY")),
+            "schedule": dict(SCHEDULE), "hunter": bool(os.getenv("HUNTER_API_KEY")), "hunter_per_run": hunter.PER_RUN,
             "mail_mode": mail.mode(), "test_inbox": os.getenv("TEST_INBOX"),
             "ai": bool(os.getenv("ANTHROPIC_API_KEY")), "fatigue_at": metrics.FATIGUE_AT,
             "has_demo": any(l["source"] == "demo_fixture" for l in leads),
@@ -95,11 +95,13 @@ def run_pipeline(store, n=discovery.SHORTLIST, log=print):
     try:
         found = discovery.discover(store, log=log)
         picks = discovery.shortlist(store, n)
-        RUN.update(found=len(found), total=len(picks))
+        budget = {"left": hunter.PER_RUN}  # Hunter.io lookups shared by this run
+        RUN.update(found=len(found), total=len(picks), hunter_left=budget["left"])
         for i, row in enumerate(picks, 1):
             RUN["step"] = f"Researching {row['company']} ({i} of {len(picks)})"
             try:
-                research(store, row["domain"], discovered=row["id"])
+                research(store, row["domain"], discovered=row["id"], hunter_budget=budget)
+                RUN["hunter_left"] = budget["left"]
             except Problem as e:
                 log(f"{row['company']}: {e}")
             except Exception as e:  # one bad site must not stop the run
@@ -144,7 +146,7 @@ def scheduler(store, at, sleep=None):
         run_pipeline(store, log=lambda *a: None)
 
 
-def research(store, domain, segment="", headcount=None, discovered=None):
+def research(store, domain, segment="", headcount=None, discovered=None, hunter_budget=None):
     """Research one company (typed in, or a funding-news candidate) and draft if it qualifies."""
     event = store.get("discovered", discovered) if discovered else None
     name = event["company"] if event else None
@@ -156,7 +158,7 @@ def research(store, domain, segment="", headcount=None, discovered=None):
     lead = scoring.research(domain, headcount=headcount, name=name, known={"growth"} if event else ())
     if event:
         discovery.apply_news(lead, event)
-    lead["telemetry"]["hunter"] = hunter.enrich(lead, scoring.LADDER)  # after the band is final
+    lead["telemetry"]["hunter"] = hunter.enrich(lead, scoring.LADDER, budget=hunter_budget)  # after the band is final
     if event:
         store.put("discovered", event["id"], dict(event, domain=lead["domain"], **outcome(lead)))
     lead["source"] = "funding_news" if event else "live_scrape"

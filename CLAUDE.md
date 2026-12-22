@@ -53,7 +53,7 @@ Python standard library only, vanilla JS, no build step.
     seed.py           invented demo data on .example domains
     ingest.py         batch run over domains.txt (for a scheduler)
     gmail_auth.py     one-time Gmail OAuth token
-    tests/test_all.py 29 tests
+    tests/test_all.py 31 tests
 
 API: GET /api/state (includes "run" progress and "schedule"), GET /api/daily-record.csv; POST /api/decide, /api/scrape (optional "discovered":
 candidate id), /api/discover (starts the background pipeline run; 409 if one is running), /api/contact,
@@ -74,8 +74,15 @@ stage), needs_website, shortlisted (waiting for the next run), scored (Rubric 2 
   under ~$3M with no round named (likely seed); B2B software judged from the news (strong words such
   as SaaS/B2B/API/enterprise pass; consumer words such as brand/D2C/robot/travel reject).
   Shortlist = passed + verified website, newest funding first (the 18-month tie-breaker), 10 per run.
-- Website: a matching link in the article, else name.com/.ai/.io/.in accepted only if the homepage
-  names the company AND repeats a distinctive word from the news.
+- Website: a matching link in the article, else up to 12 guesses (discovery.domain_candidates: the
+  name as written, squashed, without suffixes, and the first word of a long name, each on
+  .com/.ai/.io/.in; a bare domain that fails on DNS/network/SSL is retried once as www) accepted only
+  if the homepage names the company AND repeats a distinctive word from the news (a shared 5-letter
+  stem counts: insurtech ~ insurance). Otherwise the "needs website" note lists what was tried and why
+  (JS-only homepage, SSL error, ...). Research also retries www when the bare domain fails that way.
+  22 Dec live cases: Acko now found; Sugar.fit (SSL error, also on www) and ASTRM (astrm.ai/.in are
+  JavaScript-only) stay "needs website" with that reason. TLS checks are never turned off.
+- Hunter.io: owner added the key on Render (22 Dec); capped at HUNTER_PER_RUN=15 lookups per run.
 - Research (core/scoring.py `research`): the company's own public pages (homepage + max 4) plus,
   when the site links one, its Greenhouse or Lever job board through the public JSON API (core/jobs.py;
   one request, counts against the 4). Job titles give compliance intent (GRC/compliance/security roles),

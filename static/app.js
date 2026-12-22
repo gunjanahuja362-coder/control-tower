@@ -88,7 +88,7 @@ function runPanel() {
       : `Reads ${S.feeds.length} public funding feeds (robots.txt obeyed). Takes a few minutes; nothing is sent.`}</span>
     <a href="/api/daily-record.csv" download="daily-record.csv" style="margin-left:auto" class="small">Download daily record (CSV)</a></div>
     <p class="small muted" style="margin:6px 0 0">${S.schedule.at ? `Scheduled: weekdays at ${esc(S.schedule.at)} while this app is open · next ${esc((S.schedule.next || "").replace("T", " "))}${S.schedule.last ? " · last " + esc(S.schedule.last.replace("T", " ")) : ""}` : "No in-app schedule (DAILY_RUN_AT=off)."}
-      · Contacts: site pages${S.hunter ? " + Hunter.io (qualify/review only)" : " only (set HUNTER_API_KEY to add Hunter.io)"}</p>
+      · Contacts: site pages${S.hunter ? ` + Hunter.io (qualify/review only, max ${S.hunter_per_run} per run${run.hunter_left != null ? `, ${S.hunter_per_run - run.hunter_left} used ${run.running ? "so far" : "last run"}` : ""})` :" only (set HUNTER_API_KEY to add Hunter.io)"}</p>
     <div class="row" style="margin-top:10px;align-items:stretch">
       ${step("funding stories", d.length)}${step("rejected", n("rejected"), "bad")}${step("needs website", n("needs_website"), "warn")}
       ${step("shortlisted, waiting", n("shortlisted"))}${step("scored", n("scored"), "ok")}${n("failed") ? step("site unreadable", n("failed"), "bad") : ""}</div></section>`;

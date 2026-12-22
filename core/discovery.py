@@ -189,31 +189,65 @@ def _distinctive(text, company):
     return {w for w in re.findall(r"[a-z]{4,}", (text or "").lower()) if w not in STOPWORDS and w not in name}
 
 
+TLDS = ("com", "ai", "io", "in")
+
+
+def domain_candidates(company):
+    """Addresses worth trying, most likely first: the name as written (Sugar.fit), the whole name
+    squashed, the name without suffixes (Scribble Data -> scribble), and the first word of a long
+    name (ASTRM Intelligence Labs -> astrm). At most 12 addresses."""
+    if re.fullmatch(r"[\w-]+\.(ai|io|app|fit|co|com|in|so|dev|tech|xyz|me|health|club)", company, re.I):
+        return [company.lower()]
+    words = re.findall(r"[a-z0-9]+", company.lower())
+    stems = ["".join(words), drafting.name_key(company)] + ([words[0]] if len(words) > 1 else [])
+    out = []
+    for stem in stems:
+        for tld in TLDS:
+            d = f"{stem}.{tld}"
+            if len(stem) >= 4 and d not in out:
+                out.append(d)
+    return out[:12]
+
+
+def _mentions(word, text):
+    """The homepage repeats a news word, allowing a shared stem: insurtech ~ insurance."""
+    return bool(re.search(rf"\b{word}", text) or (len(word) >= 6 and re.search(rf"\b{word[:5]}\w*", text)))
+
+
 def probe_domain(company, headline, description=""):
     """Try the obvious domains for a company and accept one only if its homepage names the company
     AND repeats a distinctive word from the news (so absolute.com is not taken for an agritech called
-    Absolute). Returns (domain, evidence) or (None, reason). Robots.txt and the address checks apply."""
-    if re.fullmatch(r"[\w-]+\.(ai|io|app|fit|co|com|in|so|dev|tech|xyz|me)", company, re.I):
-        candidates = [company.lower()]
-    else:
-        base = re.sub(r"[^a-z0-9]", "", company.lower())
-        candidates = [f"{base}.{tld}" for tld in ("com", "ai", "io", "in")] if len(base) >= 4 else []
+    Absolute). Returns (domain, evidence) or (None, reason listing what was tried). Robots.txt and the
+    address checks apply; a failed bare domain is retried once as www."""
     words = _distinctive(f"{headline} {description}", company)
     want = drafting.name_key(company)
-    for d in candidates:
-        site = Site(d)
-        try:
-            site.load_robots()
-            page = site.read(site.base)
-        except ScrapeError:
+    tried = []
+    for d in domain_candidates(company):
+        page, why = None, ""
+        for base in (None, f"https://www.{d}/"):
+            site = Site(d, base)
+            try:
+                site.load_robots()
+                page = site.read(site.base)
+                break
+            except ScrapeError as e:
+                why = str(e)
+                if not re.search(r"dns_failed|network_error|SSL", why):
+                    break  # robots.txt, 403 or an empty JS page: www will not differ
+        if not page:
+            if "dns_failed" not in why:  # an address that exists is worth showing the reviewer
+                tried.append(f"{d} ({why})")
             continue
         text = " ".join(page["text"].split()[:1500]).lower()
         if want not in drafting.name_key(text[:3000]) and want not in re.sub(r"[^a-z0-9]", "", text):
+            tried.append(f"{d} (does not name {company})")
             continue
-        shared = sorted(w for w in words if re.search(rf"\b{w}", text))
+        shared = sorted(w for w in words if _mentions(w, text))
         if shared:
             return d, f"Homepage names {company} and mentions “{', '.join(shared[:3])}” from the news."
-    return None, "No matching site found: add the domain."
+        tried.append(f"{d} (names {company}, but nothing from the news matches: check it)")
+    return None, ("No verified site. Tried: " + "; ".join(tried[:4]) + ". Add the domain." if tried
+                  else "No matching site found: add the domain.")
 
 
 def _published(value):

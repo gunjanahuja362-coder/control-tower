@@ -248,15 +248,15 @@ class Tower(unittest.TestCase):
                  "sugar.fit": "Sugar.fit helps people reverse diabetes with coaching and continuous monitoring."}
 
         class FakeSite:
-            def __init__(self, domain):
-                self.base = domain
+            def __init__(self, domain, base=None):
+                self.base = base or domain
 
             def load_robots(self):
                 pass
 
             def read(self, base):
                 if base not in homes:
-                    raise scraper.ScrapeError("dns_failed")
+                    raise scraper.ScrapeError("robots_unreadable:dns_failed")
                 return {"text": homes[base], "footer": "", "links": []}
 
         real, discovery.Site = discovery.Site, FakeSite
@@ -545,6 +545,56 @@ class Tower(unittest.TestCase):
             os.environ.pop("RENDER_EXTERNAL_HOSTNAME", None)
             srv.shutdown()
             srv.server_close()
+
+    def test_website_finding_from_live_run(self):
+        # 22 Dec 2026 live run: ASTRM Intelligence Labs tried only astrmintelligencelabs.*
+        c = discovery.domain_candidates("ASTRM Intelligence Labs")
+        self.assertIn("astrm.ai", c)
+        self.assertEqual(discovery.domain_candidates("Sugar.fit"), ["sugar.fit"])
+        self.assertLessEqual(len(c), 12)
+        # Acko: news says "insurtech", homepage says "insurance"
+        self.assertTrue(discovery._mentions("insurtech", "acko insurance | buy car insurance"))
+        self.assertFalse(discovery._mentions("insurtech", "acko groceries"))
+
+        class Fake:  # apex fails (no DNS), www works; a JS-only site is reported, not accepted
+            def __init__(self, domain, base=None):
+                self.domain, self.base = domain, base or f"https://{domain}/"
+
+            def load_robots(self):
+                if self.base == "https://acme.com/":
+                    raise scraper.ScrapeError("robots_unreadable:dns_failed")
+                if "acme.ai" in self.base:
+                    raise scraper.ScrapeError("empty_shell_needs_browser")
+
+            def read(self, url):
+                return {"text": "Acme Payroll: payroll software for finance teams", "links": []}
+        real = discovery.Site
+        discovery.Site = Fake
+        try:
+            d, why = discovery.probe_domain("Acme", "Acme raises $20M Series A for payroll software")
+            self.assertEqual(d, "acme.com")  # found on www.acme.com
+            d, why = discovery.probe_domain("Acme", "Acme raises $20M for drones")
+            self.assertIsNone(d)
+            self.assertIn("acme.ai (empty_shell_needs_browser)", why)  # the reviewer sees what was tried
+        finally:
+            discovery.Site = real
+
+    def test_hunter_cap_per_run(self):
+        from core import hunter
+        data = {"data": {"emails": [{"value": "sam@a.example", "first_name": "Sam", "last_name": "Roy",
+                                     "position": "CTO", "confidence": 90}]}}
+        calls = []
+        os.environ["HUNTER_API_KEY"] = "test"
+        try:
+            budget = {"left": 2}
+            for i in range(3):
+                lead = {"domain": f"a{i}.example", "band": "review", "contact": None, "flags": []}
+                note = hunter.enrich(lead, scoring.LADDER, get=lambda u: calls.append(u) or data, budget=budget)
+            self.assertEqual(len(calls), 2)
+            self.assertIn("used up", note)
+            self.assertEqual(hunter.PER_RUN, 15)
+        finally:
+            os.environ.pop("HUNTER_API_KEY", None)
 
     def test_metrics_maths(self):
         rows = [{"decision": "approved", "score": 0}, {"decision": "rejected", "score": 100}]

@@ -13,6 +13,7 @@ import urllib.request
 
 API = "https://api.hunter.io/v2/domain-search"
 MIN_CONFIDENCE = 70
+PER_RUN = int(os.getenv("HUNTER_PER_RUN", "15"))  # owner's cap: at most 15 lookups per discovery run
 
 
 def _get(url):
@@ -36,8 +37,9 @@ def candidates(data, ladder, early=False):
     return sorted(out, key=lambda c: (c["rank"], -(c["confidence"] or 0)))
 
 
-def enrich(lead, ladder, get=_get):
-    """Fill the contact (or its missing email) from Hunter. Returns a short note for telemetry."""
+def enrich(lead, ladder, get=_get, budget=None):
+    """Fill the contact (or its missing email) from Hunter. Returns a short note for telemetry.
+    budget: {"left": n} shared across one discovery run; each API call spends one."""
     key = os.getenv("HUNTER_API_KEY")
     if not key:
         return "Hunter.io: no HUNTER_API_KEY, skipped."
@@ -46,6 +48,10 @@ def enrich(lead, ladder, get=_get):
     contact = lead.get("contact")
     if contact and contact.get("email"):
         return "Hunter.io: contact already has a published email, skipped."
+    if budget is not None:
+        if budget["left"] <= 0:
+            return f"Hunter.io: this run's {PER_RUN} lookups are used up; add the contact by hand."
+        budget["left"] -= 1
     try:
         data = get(API + "?" + urllib.parse.urlencode({"domain": lead["domain"], "api_key": key, "limit": 20}))
     except Exception as e:

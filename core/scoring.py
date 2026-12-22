@@ -276,12 +276,18 @@ def research(domain, base=None, headcount=None, name=None, known=()):
             telemetry["failures"].append({"url": url, "reason": str(e)})
             return str(e)
 
-    try:
-        site.load_robots()
-        first_error = read(site.base)
-    except ScrapeError as e:
-        first_error = str(e)
-        telemetry["failures"].append({"url": site.base, "reason": first_error})
+    for attempt in (1, 2):
+        try:
+            site.load_robots()
+            first_error = read(site.base)
+        except ScrapeError as e:
+            first_error = str(e)
+            telemetry["failures"].append({"url": site.base, "reason": first_error})
+        # some sites answer only on www (no apex DNS, or a certificate for www only)
+        if attempt == 1 and first_error and not base and re.search(r"dns_failed|network_error|SSL", first_error):
+            site = Site(domain, f"https://www.{domain}/")
+            continue
+        break
 
     company = domain.split(".")[0]
     if not first_error:
