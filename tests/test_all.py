@@ -522,15 +522,14 @@ class Tower(unittest.TestCase):
         self.assertIn("'=HYPERLINK", text)  # a formula from scraped text is neutralised
         self.assertNotIn("ledgerloop", text)  # demo rows are not part of the daily record
 
-    def test_hosted_mode_needs_password(self):
-        import base64
-        srv = serve(app.make_server(self.store, 0, password="correct horse battery"))
+    def test_hosted_mode_is_open_but_checks_host(self):
+        # owner's choice (22 Dec 2026): no login; the Host check still blocks DNS rebinding
+        os.environ["RENDER_EXTERNAL_HOSTNAME"] = "control-tower-6m77.onrender.com"
+        srv = serve(app.make_server(self.store, 0))
         base = f"http://127.0.0.1:{srv.server_port}"
 
-        def get(path, pw=None, host=None):
-            h = {"Authorization": "Basic " + base64.b64encode(f"x:{pw}".encode()).decode()} if pw else {}
-            if host:
-                h["Host"] = host
+        def get(path, host=None):
+            h = {"Host": host} if host else {}
             try:
                 with urllib.request.urlopen(urllib.request.Request(base + path, headers=h)) as r:
                     return r.status
@@ -539,17 +538,11 @@ class Tower(unittest.TestCase):
                 return e.code
         try:
             self.assertEqual(get("/healthz"), 200)
-            self.assertEqual(get("/api/state"), 401)
-            self.assertEqual(get("/api/state", "wrong"), 401)
-            self.assertEqual(get("/api/state", "correct horse battery"), 200)
-            self.assertEqual(get("/api/state", "correct horse battery", host="evil.example"), 403)
-            req = urllib.request.Request(base + "/api/exclude", b'{"domain": "x.com"}',
-                                         {"Content-Type": "application/json"})
-            with self.assertRaises(urllib.error.HTTPError) as cm:
-                urllib.request.urlopen(req)
-            cm.exception.close()
-            self.assertEqual(cm.exception.code, 401)  # no password, no action
+            self.assertEqual(get("/api/state"), 200)
+            self.assertEqual(get("/api/state", host="control-tower-6m77.onrender.com"), 200)
+            self.assertEqual(get("/api/state", host="evil.example"), 403)
         finally:
+            os.environ.pop("RENDER_EXTERNAL_HOSTNAME", None)
             srv.shutdown()
             srv.server_close()
 

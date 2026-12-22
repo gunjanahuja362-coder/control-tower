@@ -53,7 +53,7 @@ Python standard library only, vanilla JS, no build step.
     seed.py           invented demo data on .example domains
     ingest.py         batch run over domains.txt (for a scheduler)
     gmail_auth.py     one-time Gmail OAuth token
-    tests/test_all.py 28 tests
+    tests/test_all.py 29 tests
 
 API: GET /api/state (includes "run" progress and "schedule"), GET /api/daily-record.csv; POST /api/decide, /api/scrape (optional "discovered":
 candidate id), /api/discover (starts the background pipeline run; 409 if one is running), /api/contact,
@@ -117,14 +117,17 @@ stage), needs_website, shortlisted (waiting for the next run), scored (Rubric 2 
 
 ## Hosting on Render (prepared 22 Dec 2026, owner chose the free plan)
 - render.yaml (Blueprint), .python-version (3.13), .gitignore (.env, tower.db, outbox/).
-- HOST=0.0.0.0 turns on hosted mode: the app refuses to start without APP_PASSWORD (12+ chars);
-  every request except /healthz then needs HTTP Basic auth (any user name, that password).
-  Host header must be loopback, RENDER_EXTERNAL_HOSTNAME (set by Render) or ALLOWED_HOSTS.
+- Live at https://control-tower-6m77.onrender.com (repo: github.com/gunjanahuja362-coder/control-tower, private).
+- NO LOGIN, by the owner's explicit choice (22 Dec 2026), after being told the exposure: anyone with
+  the link can see leads and contacts, run discovery on the Anthropic key, and approve/edit/reject
+  drafts. Mail stays dry-run on Render, so nothing can be emailed. A password gate (HTTP Basic,
+  APP_PASSWORD) was built and removed; do not re-add it unless the owner asks.
+- HOST=0.0.0.0 makes it reachable. Host header must still be loopback, RENDER_EXTERNAL_HOSTNAME
+  (set by Render) or ALLOWED_HOSTS (blocks DNS rebinding). /healthz is the health check.
 - SEED_DEMO=0: a hosted copy starts empty. TZ=Asia/Kolkata so DAILY_RUN_AT is India time.
 - Free plan limits (owner accepted): SQLite resets on every deploy/restart; the service sleeps after
   15 idle minutes, so the 8 AM run fires only if it is awake. Mail stays dry-run (outbox/ on the server).
-- Verified locally: refuses to start without a password; /healthz 200, pages 401 without, 200 with;
-  wrong Host 403. NOT verified: an actual Render deploy.
+- Verified: the Render deploy came up (22 Dec 2026); /healthz 200; wrong Host 403 (unit test).
 
 Run: `py app.py` (Windows) or `python3 app.py`, then http://127.0.0.1:8000
 Test: `py -m unittest discover -s tests`
@@ -196,7 +199,7 @@ Owner's machine: Windows, PowerShell, Python 3.15.3.
    must not be without the owner changing hard rule 1.
 10. Smaller: re-scraping a lead
     overwrites a hand-added contact; the fatigue counter resets on reload.
-11. Neon adapter; login if it is ever hosted (today localhost, single user).
+11. Neon adapter. Hosted copy is open with no login (owner's choice); revisit before real data.
 12. Session 4: reply intent parsing, outcome attribution, calendar booking, CRM retry.
 
 ## Working agreements

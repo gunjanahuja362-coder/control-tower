@@ -327,39 +327,18 @@ def allowed_hosts():
     return set(LOOPBACK) | {h.strip().lower() for h in extra if h.strip()}
 
 
-def make_server(store, port=8000, host="127.0.0.1", password=None):
-    """password: when set, every request except /healthz needs HTTP Basic auth (any user name)."""
-    import base64
-    import hmac
+def make_server(store, port=8000, host="127.0.0.1"):
+    """No login: the owner chose a fully open hosted copy (22 Dec 2026). Only the Host check stays."""
     hosts = allowed_hosts()
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *a):
             pass
 
-        def authorised(self):
-            if not password:
-                return True
-            kind, _, value = (self.headers.get("Authorization") or "").partition(" ")
-            try:
-                given = base64.b64decode(value, validate=True).decode().partition(":")[2]
-            except Exception:
-                return False
-            return kind.lower() == "basic" and hmac.compare_digest(given.encode(), password.encode())
-
         def gate(self):
             """True if the request may go on; otherwise the refusal is already sent."""
             if not self.local():
                 self.reply(403, {"error": "unknown host"})
-                return False
-            if not self.authorised():
-                data = b'{"error": "password required"}'
-                self.send_response(401)
-                self.send_header("WWW-Authenticate", 'Basic realm="Control Tower", charset="UTF-8"')
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
                 return False
             return True
 
@@ -419,10 +398,6 @@ def make_server(store, port=8000, host="127.0.0.1", password=None):
 
 if __name__ == "__main__":
     host = os.getenv("HOST", "127.0.0.1").strip()
-    password = os.getenv("APP_PASSWORD", "").strip() or None
-    if host not in LOOPBACK and (not password or len(password) < 12):
-        sys.exit("Refusing to start: HOST is reachable from other machines, so set APP_PASSWORD "
-                 "(12+ characters). Leads, contacts and the approve button must not be public.")
     store = open_store(os.getenv("TOWER_DB", str(ROOT / "tower.db")))
     if os.getenv("SEED_DEMO", "1") == "0":
         store.put("meta", "seeded", {"done": True})  # hosted: start empty, no invented demo rows
@@ -438,6 +413,5 @@ if __name__ == "__main__":
     if re.fullmatch(r"\d{1,2}:\d{2}", at):
         threading.Thread(target=scheduler, args=(store, at), daemon=True).start()
         print(f"Daily discovery: weekdays at {at} (local) while this app is open. DAILY_RUN_AT=off to stop.")
-    print(f"Control Tower: http://{host}:{port}   mail mode: {mail.mode()}"
-          f"{'   password required' if password else ''}", flush=True)
-    make_server(store, port, host, password).serve_forever()
+    print(f"Control Tower: http://{host}:{port}   mail mode: {mail.mode()}", flush=True)
+    make_server(store, port, host).serve_forever()

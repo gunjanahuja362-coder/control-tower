@@ -11,8 +11,6 @@ services:
     envVars:
       - key: HOST
         value: 0.0.0.0
-      - key: APP_PASSWORD          # you type it in the Render dashboard (12+ characters)
-        sync: false
       - key: ANTHROPIC_API_KEY     # optional: AI drafts
         sync: false
       - key: HUNTER_API_KEY        # optional: contact emails
