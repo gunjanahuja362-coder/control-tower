@@ -159,7 +159,7 @@ function leadCard(l) {
     ${t.failures.map(f => `<div class="small" style="color:var(--bad)">${esc(f.reason)}: ${link(f.url)}</div>`).join("")}
   </details>
   ${!l.excluded && !["drop", "scrape_failed"].includes(l.band) && !l.draft_status ? `<details><summary>${c ? "Change" : "Add"} contact (human triage)</summary>
-    <form class="row contact" data-id="${esc(l.id)}"><input name="name" placeholder="Full name" required><input name="title" placeholder="Title (CTO, Founder…)" required><input name="email" type="email" placeholder="Verified email" required><button>Save and draft</button></form></details>` : ""}
+    <form class="row contact" data-id="${esc(l.id)}"><input name="name" placeholder="Full name" required><input name="title" placeholder="Title (CTO, Founder…)" required><input name="email" type="email" placeholder="Verified email (optional)"><input name="source" type="url" placeholder="Public page naming them (if no email)"><button>Save and draft</button></form></details>` : ""}
   </article>`;
 }
 

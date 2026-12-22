@@ -309,17 +309,22 @@ def post(store, path, b):
         return {"ok": True, "started": True}
     if path == "/api/contact":
         lead = store.get("leads", b.get("id", ""))
-        name, title, email = (str(b.get(k, "")).strip() for k in ("name", "title", "email"))
-        if not lead or not name or not title or "@" not in email:
-            raise Problem("Name, title and a valid email are required.")
+        name, title, email, source = (str(b.get(k, "")).strip() for k in ("name", "title", "email", "source"))
+        # lab mode never emails the prospect, so a publicly named person may be added without an address,
+        # but then the public page that names them is required (no invented contacts)
+        if not lead or not name or not title or (email and "@" not in email):
+            raise Problem("Name and title are required; the email must be valid if given.")
+        if not email and not re.match(r"https?://", source):
+            raise Problem("No email: give the public page that names this person.")
         rank = next((r for r, p in scoring.LADDER if re.search(rf"\b(?:{p})\b", title, re.I)), None)
         if not rank:
             raise Problem("That title is not on the decision-maker ladder.")
         if lead.get("early_rule") and rank < 3:
             raise Problem("Under 50 people: route to the CTO or Founder.")
-        if drafting.is_excluded(store, email):
+        if email and drafting.is_excluded(store, email):
             raise Problem("That address is on an excluded domain.", 422)
-        lead["contact"] = {"name": name, "title": title, "rank": rank, "email": email, "url": "added by reviewer"}
+        lead["contact"] = {"name": name, "title": title, "rank": rank, "email": email or None,
+                          "url": source or "added by reviewer"}
         lead["flags"] = [f for f in lead["flags"] if not f.startswith(("No decision", "Contact email"))]
         store.put("leads", lead["id"], lead)
         with LOCK:

@@ -212,6 +212,18 @@ class Tower(unittest.TestCase):
         self.assertTrue(self.store.get("suppressed", "finedge.example"))
         self.assertEqual(self.store.all("crm")[0]["system"], "local")
 
+    def test_contact_without_email_needs_public_source(self):
+        lead = self.store.get("leads", "shiptrack.example")
+        lead["contact"] = None
+        self.store.put("leads", lead["id"], lead)
+        code, r = self.post("/api/contact", {"id": lead["id"], "name": "Ana Ruiz", "title": "Co-Founder"})
+        self.assertEqual(code, 400)
+        code, r = self.post("/api/contact", {"id": lead["id"], "name": "Ana Ruiz", "title": "Co-Founder",
+                                             "source": "https://shiptrack.example/about"})
+        self.assertEqual(code, 200, r)
+        c = self.store.get("leads", lead["id"])["contact"]
+        self.assertEqual((c["email"], c["url"]), (None, "https://shiptrack.example/about"))
+
     def test_live_scraper_loop(self):
         site = serve(ThreadingHTTPServer(("127.0.0.1", 0), Fixture))
         scraper.ALLOW_PRIVATE, scraper.DELAY = True, 0
