@@ -90,3 +90,28 @@ def queue_cost(held, reply=0.075, attend=0.85, win=0.20, acv_lakh=5):
     deals = meetings * win
     return {"held": held, "replies": round(replies, 2), "meetings": round(meetings, 2),
             "deals": round(deals, 2), "lakh": round(deals * acv_lakh, 1)}
+
+
+def learning_graph(reviews, drafts, window=5):
+    """Session 3 learning graph, one point per reviewed draft in review order: how much the human
+    changed it (0 approved, % changed edited, 100 rejected), a rolling average of the last `window`,
+    and how many past corrections were fed into that draft (0 for template drafts: they do not learn).
+    The trend claim needs MIN_N drafts at each end; with fewer it says so instead of guessing."""
+    by_lead = {d.get("lead_id") or d["id"]: d for d in drafts}
+    rows = sorted((r for r in reviews if not r.get("demo")), key=lambda r: r["at"]) or \
+        sorted(reviews, key=lambda r: r["at"])
+    points = []
+    for i, r in enumerate(rows, 1):
+        d = by_lead.get(r.get("lead_id"), {})
+        learns = "template" not in str(d.get("model", "template")).lower()
+        last = [p["score"] for p in points[-(window - 1):]] + [r["score"]]
+        points.append({"n": i, "at": r["at"], "company": r.get("company"), "decision": r["decision"],
+                       "score": r["score"], "rolling": round(sum(last) / len(last), 1), "severe": bool(r.get("severe")),
+                       "learned_from": len((d.get("retrieved") or {}).get("results") or []) if learns else 0,
+                       "demo": bool(r.get("demo"))})
+    trend = None
+    if len(points) >= 2 * MIN_N:
+        first = sum(p["score"] for p in points[:MIN_N]) / MIN_N
+        last = sum(p["score"] for p in points[-MIN_N:]) / MIN_N
+        trend = {"first": round(first, 1), "last": round(last, 1), "change": round(last - first, 1)}
+    return {"points": points, "trend": trend, "window": window, "min_n": MIN_N, "threshold": THRESHOLD}

@@ -97,6 +97,24 @@ function chart(points) {
     <p class="small">Now <b>${last.pct}%</b> after ${last.n} replies.</p>`;
 }
 
+function learning(G) {
+  const pts = (G && G.points) || [];
+  if (!pts.length) return `<p class="muted">Starts with the first reviewed draft: each point is how much a human changed one draft (approved 0, edited = % of text changed, rejected 100). Lower over time = the drafts are learning from earlier edits.</p>`;
+  const W = 520, H = 170, P = 30, n = pts.length, bw = Math.min(28, (W - 2 * P) / n * 0.6);
+  const x = i => P + (W - 2 * P) * ((i + 0.5) / n), y = v => H - P - (H - 2 * P) * v / 100;
+  const col = { approved: "#1f5c4a", edited: "#a86a12", rejected: "#a33a2f" };
+  const bars = pts.map((p, i) => `<rect x="${(x(i) - bw / 2).toFixed(1)}" y="${y(Math.max(p.score, 2)).toFixed(1)}" width="${bw.toFixed(1)}" height="${(y(0) - y(Math.max(p.score, 2))).toFixed(1)}" fill="${col[p.decision] || "#888"}" opacity="0.8"><title>Draft ${p.n} · ${esc(p.company)} · ${p.decision} · ${p.score}% changed · learned from ${p.learned_from} past edit(s)</title></rect>`
+    + (p.learned_from ? `<text x="${x(i).toFixed(1)}" y="${H - 8}" font-size="9" text-anchor="middle" fill="#656d68">+${p.learned_from}</text>` : "")).join("");
+  const line = pts.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.rolling).toFixed(1)}`).join(" ");
+  const last = pts[n - 1], t = G.trend;
+  return `<svg viewBox="0 0 ${W} ${H}" style="width:100%;max-width:${W}px" role="img" aria-label="Human changes per draft; rolling average ${last.rolling}%">
+    ${[0, 50, 100].map(v => `<line x1="${P}" x2="${W - P}" y1="${y(v)}" y2="${y(v)}" stroke="#dfdbd1"/><text x="2" y="${y(v) + 4}" font-size="10" fill="#656d68">${v}%</text>`).join("")}
+    <line x1="${P}" x2="${W - P}" y1="${y(G.threshold)}" y2="${y(G.threshold)}" stroke="#a33a2f" stroke-dasharray="4 4" opacity="0.6"/><text x="${W - P - 2}" y="${y(G.threshold) - 3}" font-size="9" text-anchor="end" fill="#a33a2f">flag above ${G.threshold}%</text>
+    ${bars}<path d="${line}" fill="none" stroke="#1d1f1e" stroke-width="2"/></svg>
+    <p class="small">Bars: one per reviewed draft (green approved, amber edited, red rejected); line: average of the last ${G.window}; “+k”: the draft was written with k earlier human edits retrieved into it.
+    Now <b>${last.rolling}%</b> after ${n} draft${n === 1 ? "" : "s"}. ${t ? `First ${G.min_n}: <b>${t.first}%</b> → last ${G.min_n}: <b>${t.last}%</b> (${t.change <= 0 ? "down" : "up"} ${Math.abs(t.change)} points).` : `A trend needs ${2 * G.min_n} reviewed drafts; not claimed yet.`}</p>`;
+}
+
 function render() {
   if (document.activeElement && document.activeElement.matches("#view input, #view textarea")) return;
   const g = L.google;
@@ -115,9 +133,10 @@ function render() {
            ${panel(2, "Review and send", "", review())}
            ${panel(3, "Counters", "", counters())}
            ${panel(7, "Meetings", "", meetings())}
-           ${panel(8, "Disagreement score", "", chart(L.disagreement))}</div>
+           <section class="card"><h2 class="small">Reply readers disagree</h2><p class="small muted" style="margin-top:-6px">A second model labels every reply on its own; how often it differs from the agent.</p>${chart(L.disagreement)}</section></div>
       <div>${panel(4, "Conversations", "", conversations())}
            ${panel(5, "Agent's reading", "Label, reason and the exact words that decided it.", readings())}
+           ${panel(8, "Disagreement score", "How much the human changed each draft: the learning graph.", learning(L.learning))}
            ${panel(6, "Action log", "Every tool call, retry, hand-off, and every time the agent chose not to reply.", actions())}</div>
     </div>`;
 }

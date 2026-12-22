@@ -13,7 +13,7 @@ import time
 import urllib.error
 import urllib.request
 
-from core import agent, drafting, google
+from core import agent, drafting, google, metrics
 
 POLL_SECONDS = int(os.getenv("POLL_SECONDS", "20"))
 SECOND_MODEL = os.getenv("SECOND_MODEL", "claude-haiku-5-5")
@@ -266,6 +266,7 @@ def live(store):
                          "avg_reply_seconds": round(sum(times) / len(times), 1) if times else None,
                          "needs_human": sum(1 for t in threads if t.get("needs_human"))},
             "disagreement": disagreement_series(threads),
+            "learning": metrics.learning_graph(store.all("reviews"), store.all("drafts")),
             "crm": sorted(store.all("crm"), key=lambda c: c["at"], reverse=True),
             "google": {"configured": google.configured(), "connected": bool(g), "email": g.get("email"),
                        "calendar": google.ready("calendar"), "read": google.ready("gmail.readonly")},

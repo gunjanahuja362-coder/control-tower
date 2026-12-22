@@ -61,7 +61,8 @@ Python standard library only, vanilla JS, no build step.
     core/google.py    Google sign-in, Gmail, Calendar
     core/runner.py    agent threads: Gmail polling, tools, CRM, live page data
     core/agent.py     Session 4 agent (state object, tools, retry table, reply reading)
-    tests/test_all.py 46 tests
+    tests/test_all.py 47 tests
+    DEMO_SCRIPT.md    Demo Day: 90-second script, checklist, measured numbers, judge Q&A
     evals/            Session 5 eval table (cases.py), harness (run.py), REPORT.md, FINDINGS.md; /evals page
 
 API: GET /api/state (includes "run" progress and "schedule"), GET /api/daily-record.csv; POST /api/decide, /api/scrape (optional "discovered":
@@ -206,6 +207,12 @@ Source: Session 2 deck, slide "The Evidence Map - Sprinto", and the components m
   interested: a disagreement on the graph); the agent checked Calendar and offered 3 slots in the same
   thread in 31 s. "Thursday 24 Dec at 3:00 PM IST works" read as confirms_time: Calendar event booked
   with a Meet link and invite to TEST_INBOX, confirmation email sent, local CRM record written.
+
+## Learning graph (23 Dec 2026)
+- core/metrics.py learning_graph: one point per reviewed draft (0 approved, % changed edited, 100 rejected),
+  5-draft rolling average, learned_from = past corrections retrieved into that draft (0 for template drafts).
+  A trend (first 5 vs last 5) is only stated after 10 drafts. Shown on /live panel 8; the reply-reader
+  disagreement line moved to a small card under the left column.
 
 ## Evals (Session 5, built 22 Dec 2026)
 - evals/cases.py: 68 cases, each with Input, Expected behaviour, Assertion, Severity (Critical/High/Low):

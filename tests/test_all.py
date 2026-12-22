@@ -228,6 +228,22 @@ class Tower(unittest.TestCase):
         for r in result["results"]:
             self.assertTrue(r["input"] and r["expected"] and r["assertion"] and r["severity"] in ("Critical", "High", "Low"))
 
+    def test_learning_graph_per_draft(self):
+        scores = [80, 60, 100, 40, 50, 20, 0, 10, 0, 0]
+        reviews = [{"id": str(i), "lead_id": f"l{i}", "company": f"C{i}", "at": f"2026-12-{10 + i}T10:00:00+00:00",
+                    "decision": "rejected" if v == 100 else "approved" if v == 0 else "edited", "score": v}
+                   for i, v in enumerate(scores)]
+        drafts = [{"id": f"l{i}", "lead_id": f"l{i}", "model": "template" if i < 3 else "claude-sonnet-5-5",
+                   "retrieved": {"results": [{}] * min(i, 3)}} for i in range(10)]
+        g = metrics.learning_graph(reviews, drafts)
+        self.assertEqual([p["score"] for p in g["points"]], scores)           # one point per draft, in order
+        self.assertEqual([p["learned_from"] for p in g["points"]][:4], [0, 0, 0, 3])  # templates do not learn
+        self.assertEqual(g["points"][4]["rolling"], 66.0)                      # average of the last 5
+        self.assertEqual(g["trend"], {"first": 66.0, "last": 6.0, "change": -60.0})
+        self.assertIsNone(metrics.learning_graph(reviews[:9], drafts)["trend"])  # under 2 x MIN_N: no claim
+        live = app.runner.live(self.store)
+        self.assertIn("points", live["learning"])
+
     def test_evals_page_and_api(self):
         code, _, page = self.get("/evals")
         self.assertEqual(code, 200)
