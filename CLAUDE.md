@@ -128,6 +128,9 @@ stage), needs_website, shortlisted (waiting for the next run), scored (Rubric 2 
 - Free plan limits (owner accepted): SQLite resets on every deploy/restart; the service sleeps after
   15 idle minutes, so the 8 AM run fires only if it is awake. Mail stays dry-run (outbox/ on the server).
 - Verified: the Render deploy came up (22 Dec 2026); /healthz 200; wrong Host 403 (unit test).
+  Live run 22 Dec: 50 stories, 37 rejected, 8 scored (Serval and Supertake 40 review, no contact found),
+  no draft from the run itself. crux.com researched by hand: 75 qualify, and Claude drafting WORKS
+  (model claude-sonnet-5-5, no rule violations). Draft left pending in Review.
 
 Run: `py app.py` (Windows) or `python3 app.py`, then http://127.0.0.1:8000
 Test: `py -m unittest discover -s tests`
