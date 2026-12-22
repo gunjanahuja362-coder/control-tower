@@ -83,6 +83,12 @@ stage), needs_website, shortlisted (waiting for the next run), scored (Rubric 2 
   22 Dec live cases: Acko now found; Sugar.fit (SSL error, also on www) and ASTRM (astrm.ai/.in are
   JavaScript-only) stay "needs website" with that reason. TLS checks are never turned off.
 - Hunter.io: owner added the key on Render (22 Dec); capped at HUNTER_PER_RUN=15 lookups per run.
+  The owner's plan returns at most 10 results per search (limit=20 failed with HTTP 400), so requests
+  use limit=10 and seniority=senior,executive. Errors now show Hunter's own message, never the key.
+  Live run after the fix (22 Dec): 49 stories, 37 rejected, 7 scored; Serval (40 review, Series C):
+  Hunter found the CTO with an email and Claude drafted (no violations, pending in Review);
+  Supertake (40 review): Hunter had nobody on the ladder. 2 of 15 lookups used.
+  On Render, acko.com answers 403 to the data-centre address (it worked from the owner's PC).
 - Research (core/scoring.py `research`): the company's own public pages (homepage + max 4) plus,
   when the site links one, its Greenhouse or Lever job board through the public JSON API (core/jobs.py;
   one request, counts against the 4). Job titles give compliance intent (GRC/compliance/security roles),
