@@ -230,6 +230,8 @@ def make_draft(store, lead):
         return None, "Existing customer or excluded domain: never pitched."
     if lead["band"] in ("drop", "scrape_failed"):
         return None, f"Lead is “{lead['band']}”: no draft."
+    if not (lead.get("icp") or {"fit": True}).get("fit"):
+        return None, "Not ICP-fit yet (Evidence Map left a question for a human): no draft."
     if not lead.get("contact"):
         return None, "No decision-maker: human triage first."
     old = store.get("drafts", lead["id"])

@@ -57,6 +57,10 @@ def enrich(lead, ladder, get=_get, budget=None):
         return "Hunter.io: no HUNTER_API_KEY, skipped."
     if lead.get("band") not in ("qualify", "review"):
         return f"Hunter.io: lead is “{lead.get('band')}”, skipped (saves credits)."
+    if not (lead.get("icp") or {"fit": True}).get("fit"):
+        # components map: contacts are looked up only after "enough evidence"; a lead flagged for a
+        # human (B2B SaaS not confirmed, possibly certified) goes to the human first
+        return "Hunter.io: not ICP-fit yet (flagged for a human), skipped (saves credits)."
     contact = lead.get("contact")
     if contact and contact.get("email"):
         return "Hunter.io: contact already has a published email, skipped."
@@ -74,13 +78,16 @@ def enrich(lead, ladder, get=_get, budget=None):
     except Exception as e:
         return f"Hunter.io failed ({type(e).__name__}); contact unchanged."
     found = candidates(data, ladder, lead.get("early_rule"))
-    if contact:  # keep the person the site named; take Hunter's address only if it is the same person
-        same = next((c for c in found if c["name"].lower() == contact["name"].lower()), None)
-        if not same:
-            return "Hunter.io: no address for the contact named on the site."
+    same = next((c for c in found if contact and c["name"].lower() == contact["name"].lower()), None)
+    if same and same["rank"] <= found[0]["rank"]:  # the person the site named, now with an address
         lead["contact"] = dict(contact, email=same["email"], email_source="hunter.io")
-    elif found:
+    elif found and (not contact or found[0]["rank"] <= contact["rank"]):
+        # Rubric 3: the highest rung with an address. The site's person without one is kept as a note.
         lead["contact"] = dict(found[0], email_source="hunter.io")
+        if contact:
+            lead["contact"]["site_named"] = f"{contact['name']} ({contact['title']}): no address found"
+    elif contact:
+        return f"Hunter.io: no address for {contact['name']} and nobody at or above that rung."
     else:
         return "Hunter.io: nobody on the ladder."
     lead["flags"] = [f for f in lead.get("flags", []) if not f.startswith(("No decision", "Contact email"))]

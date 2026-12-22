@@ -53,7 +53,7 @@ Python standard library only, vanilla JS, no build step.
     seed.py           invented demo data on .example domains
     ingest.py         batch run over domains.txt (for a scheduler)
     gmail_auth.py     one-time Gmail OAuth token
-    tests/test_all.py 31 tests
+    tests/test_all.py 33 tests
 
 API: GET /api/state (includes "run" progress and "schedule"), GET /api/daily-record.csv; POST /api/decide, /api/scrape (optional "discovered":
 candidate id), /api/discover (starts the background pipeline run; 409 if one is running), /api/contact,
@@ -108,6 +108,32 @@ stage), needs_website, shortlisted (waiting for the next run), scored (Rubric 2 
 - Weak spots: no researched site linked a Greenhouse/Lever board this run, so job-board evidence is
   tested only on fixtures; Ashby boards are not read (robots.txt on api.ashbyhq.com refused);
   "enterprise pressure" from a Fortune 500 customer mention is weaker than a security-review quote.
+
+## Evidence Map research loop (22 Dec 2026, owner: "rewrite the scraper rules based on the rubrics")
+Source: Session 2 deck, slide "The Evidence Map - Sprinto", and the components map (Hunter only after
+"enough evidence"). core/scoring.py `EVIDENCE_MAP` holds the three rows; `research` asks them in order:
+- Already certified? security/trust pages, 1 fetch. YES: disqualify and stop. Unanswered: treated as
+  not certified, flagged. A trust-centre link or bare badge = "possibly": held for a human.
+- B2B SaaS? product/platform/solutions/about, 1 fetch. Sufficient = ONE sentence naming a product AND a
+  business buyer (own-staff sentences skipped). NO (consumer cues: shop now, free delivery, for you and
+  your family...) after its fetch: disqualify and stop. Unanswered: manual review.
+- Right stage? careers/jobs/pricing/customers (job board first if linked), 2 fetches. Any one of:
+  funding stage named (site or news), 5+ open roles, enterprise tier on pricing. Unanswered: still
+  qualifies, flagged, ranked lower (no more downgrade for a missing stage).
+- Leftover fetches (4 in all) go to Rubric 2 signals and the Rubric 3 contact. telemetry["loop"] lists why
+  each page was read.
+- ICP fit (lead["icp"]["fit"]) = band qualify/review AND B2B confirmed AND no "possibly certified".
+  Only ICP-fit leads get a Hunter lookup, a draft, and a row in the daily-record CSV; leads screen sorts
+  ICP-fit first. Hunter now takes the highest ladder rung with an address (a site-named CTO without an
+  email is replaced by Hunter's Head of Security; the site name is kept in contact.site_named).
+- Rubric 1 (news) tightened: IPO/DRHP, logistics/warehousing, defence, patients/fitness, hardware etc.
+  reject; a story with only vague words ("AI", "agentic", "insurtech") passes "to confirm on the
+  homepage", which the B2B question then settles. Replay of the 22 Dec stories: Acko (DRHP) and Prozo
+  (logistics) now rejected at Rubric 1.
+- Checked from the owner's PC on real sites: zluri certified (stop), boat-lifestyle.com not B2B (stop
+  after "Shop Now"), Serval and Everstage "possibly certified" (trust centre linked) so held for a
+  human, Crux B2B unanswered (its pages say "we advise, arrange, and invest": a capital firm) so manual
+  review, decentro/bureau B2B yes. Known limit: B2B wording is pattern-matched; expect some manual reviews.
 
 ## Deck gaps closed (21 Dec 2026, from the Session 2 and 3 decks; Session 1 PDF could not be rendered)
 - Trigger (components map, "daily cron 8 AM weekdays"): app.py `scheduler` runs the pipeline every

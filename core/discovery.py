@@ -37,7 +37,17 @@ CONSUMER = re.compile(r"\b(D2C|DTC|consumer|brand|food|snacks?|beverages?|dairy|
                       r"|fashion|jewel\w*|cosmetic\w*|beauty|skincare|pet ?care|packaging|hotels?|travel|electric "
                       r"(?:vehicles?|scooters?|two-wheelers?)|EVs?|aerospace|drones?|satellites?|robot\w*|manufactur\w*"
                       r"|agri\w*|farm\w*|diamonds?|toys?|gaming|school|coaching|grocery|quick commerce|NBFC"
-                      r"|marine|boats?|semiconductor\w*|chips?|biotech|pharma\w*|clinics?|diabetes|newsletter)\b", re.I)
+                      r"|marine|boats?|semiconductor\w*|chips?|biotech|pharma\w*|clinics?|diabetes|newsletter"
+                      # added 22 Dec 2026 after the live runs let these through on a bare "AI" / "insurtech":
+                      r"|defen[cs]e|military|battlefield|weapons?|warehous\w*|logistics|fulfil\w*|3PL|supply chain"
+                      r"|patients?|hospital chain|healthcare (?:startup|services|provider)|metabolic|fitness|wellness"
+                      r"|insurance (?:policies|for (?:cars?|bikes?|you))|car insurance|health insurance|IPO|DRHP"
+                      r"|real estate|housing|students?|K-12|edtech|ride-?hailing|mobility|hardware|devices?)\b", re.I)
+# "Software for businesses", named: without one of these a weak word (AI, platform, insurtech) is not enough
+BUSINESS_BUYER = re.compile(r"\b(?:(?i:B2B|SaaS|enterprises?|businesses|companies|organi[sz]ations|banks|lenders"
+                            r"|insurers|merchants|retailers|developers|engineering teams|employers|CFOs?|CISOs?"
+                            r"|(?:sales|finance|security|compliance|legal|procurement|operations|revenue|support) teams?)"
+                            r"|IT teams?|HR teams?)\b")
 
 
 def rubric1(event, age_days, excluded):
@@ -55,13 +65,20 @@ def rubric1(event, age_days, excluded):
         return False, f"Round of about ${event['usd_m']:.0f}M with no round named: almost always later than Series C."
     if not event["stage"] and event["usd_m"] is not None and event["usd_m"] < 3:
         return False, f"Round of about ${event['usd_m']}M with no round named: likely seed."
+    text = re.sub(re.escape(event.get("company") or "\0"), " ", text, flags=re.I)  # "Savitar Enterprises" is a name
     strong, consumer = B2B_STRONG.search(text), CONSUMER.search(text)
     if consumer and not strong:
         return False, f"Not B2B software (the news says “{consumer.group(0)}”)."
-    if not strong and not B2B_WEAK.search(text):
+    weak = B2B_WEAK.search(text)
+    if not strong and not weak:
         return False, "Not identifiable as B2B software from the news."
     stage = event["stage"] or "round not named (size fits Series A to C)"
-    return True, f"{stage}; B2B software (“{(strong or B2B_WEAK.search(text)).group(0)}” in the news)."
+    if consumer or not (strong or BUSINESS_BUYER.search(text)):
+        # vague ("AI platform") or mixed ("healthcare infrastructure"): the Evidence Map's "B2B SaaS?"
+        # question settles it on the homepage, and a NO there disqualifies (scoring.research)
+        hint = f"“{(strong or weak).group(0)}” but also “{consumer.group(0)}”" if consumer else f"only “{weak.group(0)}”"
+        return True, f"{stage}; B2B software to confirm on the homepage (the news says {hint})."
+    return True, f"{stage}; B2B software (“{(strong or weak).group(0)}” in the news)."
 VERB = r"(?:raises|raised|secures|secured|bags|bagged|lands|closes|nets|picks up|gets|grabs|mops up)"
 AMOUNT = r"(?:US\$|\$|₹|Rs\.?\s?|INR\s?|USD\s?|€|£)\s?[\d.,]+\s?(?:Mn|M|Million|Cr|Crore|Bn|B|Billion|K|Lakh)?"
 FUNDING = re.compile(rf"^(?P<company>.{{2,80}}?)\s+{VERB}\s+(?P<amount>{AMOUNT})", re.I)

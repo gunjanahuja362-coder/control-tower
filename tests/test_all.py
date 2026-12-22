@@ -15,7 +15,7 @@ for k in ("ANTHROPIC_API_KEY", "GMAIL_REFRESH_TOKEN", "SUPABASE_URL", "HTTPS_PRO
 
 import app  # noqa: E402
 import seed  # noqa: E402
-from core import discovery, drafting, jobs, metrics, scoring, scraper  # noqa: E402
+from core import discovery, drafting, hunter, jobs, metrics, scoring, scraper  # noqa: E402
 from core.store import SQLiteStore  # noqa: E402
 
 SITE = {
@@ -511,6 +511,81 @@ class Tower(unittest.TestCase):
             self.assertFalse(any(f.startswith("No decision") for f in lead["flags"]))
         finally:
             os.environ.pop("HUNTER_API_KEY", None)
+
+    def test_evidence_map_from_the_deck(self):
+        """Session 2, "The Evidence Map - Sprinto": each question, its pages, limit, fallback and short-circuit."""
+        def run(site, **kw):
+            srv = serve(ThreadingHTTPServer(("127.0.0.1", 0), type("S", (Fixture,), {"SITE": site})))
+            scraper.ALLOW_PRIVATE, scraper.DELAY = True, 0
+            try:
+                return scoring.research("127.0.0.1", f"http://127.0.0.1:{srv.server_port}/", **kw)
+            finally:
+                scraper.ALLOW_PRIVATE = False
+                srv.shutdown()
+                srv.server_close()
+        robots = {"/robots.txt": "User-agent: *\nAllow: /\n"}
+        # B2B SaaS? NO -> disqualify and stop (its one fetch, /about, found no business buyer)
+        shop = run({**robots, "/": "<p>Fresh snacks for you and your family. Shop now and get free delivery today.</p>"
+                                    "<a href='/about'>About</a><a href='/careers'>Careers</a>",
+                    "/about": "<p>We started in a small kitchen and still bake every batch by hand today.</p>"})
+        self.assertEqual(shop["band"], "drop")
+        self.assertTrue(shop["flags"][0].startswith("Not B2B SaaS"))
+        self.assertIn("short-circuit: not B2B SaaS", shop["telemetry"]["stopped"])
+        self.assertEqual(shop["telemetry"]["extra_fetches"], 1)  # never reached /careers
+        self.assertEqual(app.outcome(shop)["status"], "rejected")
+        # B2B SaaS? unanswered -> manual review: not ICP-fit, so no Hunter lookup and no draft
+        vague = run({**robots, "/": "<p>We make the future of work brighter for everyone, everywhere, every single day.</p>"},
+                    news_stage="Series A")
+        self.assertEqual(vague["evidence_map"][1]["answer"], "unanswered")
+        self.assertFalse(vague["icp"]["fit"])
+        self.assertTrue(any("manual review" in f for f in vague["flags"]))
+        os.environ["HUNTER_API_KEY"] = "test"
+        try:
+            note = hunter.enrich(dict(vague, band="review"), scoring.LADDER, get=lambda u: self.fail("no lookup"))
+        finally:
+            os.environ.pop("HUNTER_API_KEY", None)
+        self.assertIn("not ICP-fit", note)
+        self.assertIn("Not ICP-fit", drafting.make_draft(self.store, dict(vague, band="review"))[1])
+        # B2B SaaS? yes (product + business buyer in one sentence); Right stage? via 5+ open roles
+        jobs_page = "".join(f"<a href='/careers/role-{i}'>Role {i}</a>" for i in range(6))
+        b2b = run({**robots, "/": "<p>Reconciliation software that finance teams use to close the books in days.</p>"
+                                  "<a href='/careers'>Careers</a><a href='/security'>Security</a>",
+                   "/security": "<p>We encrypt data at rest and in transit and run annual penetration tests.</p>",
+                   "/careers": "<p>Join us: we are growing fast across three continents this year.</p>" + jobs_page})
+        answers = {q["question"]: q["answer"] for q in b2b["evidence_map"]}
+        self.assertEqual(answers, {"Already certified?": "no", "B2B SaaS?": "yes", "Right stage?": "yes"})
+        self.assertIn("6 open roles", b2b["evidence_map"][2]["evidence"])
+        self.assertTrue(b2b["icp"]["fit"] or b2b["band"] == "drop")
+        self.assertEqual(b2b["telemetry"]["loop"][:2], ["certified -> /security", "stage -> /careers"])
+        # Right stage? via an enterprise tier on pricing; unanswered only ranks lower, never drops
+        priced = run({**robots, "/": "<p>Contract software for legal teams at growing companies everywhere.</p>"
+                                     "<a href='/pricing'>Pricing</a>",
+                      "/pricing": "<h3>Starter</h3><h3>Enterprise</h3><p>Talk to us about SSO, audit logs and more.</p>"})
+        self.assertIn("enterprise tier", priced["evidence_map"][2]["evidence"])
+        bare = run({**robots, "/": "<p>Contract software for legal teams at growing companies everywhere.</p>"})
+        self.assertFalse(bare["icp"]["stage_confirmed"])
+        self.assertTrue(any("ranked lower" in f for f in bare["flags"]))
+        # Rubric 1 from the news: vague words pass only to be confirmed on the homepage; an IPO filing does not
+        ev = lambda title, desc="": dict(discovery.funding_event(title, desc), headline=title, description=desc)
+        ok, why = discovery.rubric1(ev("Serval raises $75M Series C for AI agents"), 10, None)
+        self.assertTrue(ok)
+        self.assertIn("confirm on the homepage", why)
+        self.assertFalse(discovery.rubric1(ev("Acko raises $60M Series C ahead of its DRHP filing", "insurtech"), 10, None)[0])
+        self.assertFalse(discovery.rubric1(ev("Prozo raises $20M Series B", "the logistics and warehousing startup will expand"), 10, None)[0])
+
+    def test_hunter_climbs_the_ladder(self):
+        """Site named a CTO without an address; Hunter has the Head of Security: Rubric 3 takes rung 1."""
+        lead = {"domain": "acme.example", "band": "qualify", "icp": {"fit": True}, "flags": [],
+                "contact": {"name": "Ann Bell", "title": "CTO", "rank": 3, "email": None, "url": "site"}}
+        data = {"data": {"emails": [
+            {"value": "kim@acme.example", "first_name": "Kim", "last_name": "Ng", "position": "Head of Security", "confidence": 95}]}}
+        os.environ["HUNTER_API_KEY"] = "test"
+        try:
+            hunter.enrich(lead, scoring.LADDER, get=lambda u: data)
+        finally:
+            os.environ.pop("HUNTER_API_KEY", None)
+        self.assertEqual((lead["contact"]["name"], lead["contact"]["rank"]), ("Kim Ng", 1))
+        self.assertIn("Ann Bell", lead["contact"]["site_named"])
 
     def test_daily_record_csv(self):
         lead = dict(self.store.get("leads", "finedge.example"), source="live_scrape", band="review",

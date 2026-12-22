@@ -49,16 +49,60 @@ CERT_HEADING = re.compile(r"^(?:\w+ )?(certified|certifications?|compliance cert
 # a line that is only a badge: "SOC 2 Type II", "ISO 27001" (could be a product feature: verify)
 BADGE = re.compile(rf"^{CERT_NAMES}(?: certified)?$", re.I)
 TRUST_REVIEWS = re.compile(r"trustpilot|trustradius", re.I)  # review sites, not trust centres
-SAAS = r"\b(SaaS|software|platform|API)\b"
-BUYER = r"\b(for (businesses|companies|teams|banks|lenders|enterprises|developers|merchants|hospitals|insurers)|B2B|enterprise|your (team|company|business))\b"
-# path prefix -> the fields a page there can fill. "cert" means: read the security/trust page before
-# concluding there is a certification gap.
-EXTRA_PATHS = [("security", {"cert"}), ("trust", {"cert"}), ("about", {"contact", "growth"}),
-               ("team", {"contact"}), ("leadership", {"contact"}), ("company", {"contact", "growth"}),
-               ("careers", {"compliance_intent", "growth"}), ("pricing", {"enterprise_pressure"}),
-               ("customers", {"enterprise_pressure"}), ("product", {"saas"})]
+# Evidence Map, "B2B SaaS?": sufficient when "the description names who buys it". One sentence that
+# names a software product AND a business buyer (the old check accepted the two words pages apart).
+PRODUCT = r"\b(SaaS|software|platform|APIs?|tool(?:s|kit)?|app|solutions?|suite|automat\w+|AI|agents?|copilot|infrastructure|dashboard|workflows?)\b"
+BIZ_BUYER = (r"\b(B2B|businesses|companies|enterprises?|organi[sz]ations|teams|startups|scale-?ups|banks|lenders"
+             r"|insurers|fintechs|merchants|retailers|brands|developers|engineers|employers|manufacturers"
+             r"|hospitals|health systems|law firms|agencies|governments?|CFOs?|CISOs?|CTOs?|(?-i:IT)|MSPs"
+             r"|(?:sales|finance|HR|security|compliance|legal|ops|operations|support|revenue|GTM|data|product"
+             r"|engineering|marketing|procurement|risk) (?:teams?|leaders?|leadership|departments?))\b")
+# "Our team of 140+ is composed of experts in ... workflow": the company's own staff, not its buyer
+OWN_STAFF = re.compile(r"\b(?:our|the) (?:team|people|employees|staff|founders)\b|\bwe(?:'re| are) (?:a team|hiring)\b", re.I)
+# a NO: the homepage sells to people, not businesses (Evidence Map short-circuit: disqualify and stop)
+CONSUMER_BUYER = re.compile(r"\b(add to cart|shop now|buy now|free (?:shipping|delivery)|order (?:now|online)"
+                            r"|cash on delivery|download (?:the|our) app|get the app|for (?:you and your family"
+                            r"|patients|students|parents|kids|families|consumers|individuals|travell?ers|shoppers"
+                            r"|gamers)|book (?:a|your) (?:ride|table|stay|appointment|test)|our (?:stores|outlets"
+                            r"|restaurants)|policy ?holders)\b", re.I)
+# Evidence Map, "Right stage?": any one of funding stage named, 5+ open roles, enterprise tier on pricing
+ENTERPRISE_TIER = re.compile(r"^(?:enterprise)(?: plan| tier)?$|\benterprise (?:plan|tier|edition)\b", re.I)
+JOB_LINK = re.compile(r"(?:/(?:jobs?|careers?|positions|openings|roles)/[^/?#]+|greenhouse\.io/.+/jobs/|"
+                      r"lever\.co/[^/]+/[0-9a-f-]{8,}|ashbyhq\.com/[^/]+/[0-9a-f-]{8,}|workable\.com/.+/j/)", re.I)
 
 
+def b2b_evidence(pages):
+    """(yes, no): a sentence naming a product and a business buyer, or a consumer-only signal."""
+    for url, page in pages.items():
+        for s in sentences(page["text"]):
+            if len(s) > 400 or NOT_BUYERS.search(s) or OWN_STAFF.search(s):
+                continue
+            p, b = re.search(PRODUCT, s, re.I), re.search(BIZ_BUYER, s, re.I)
+            if p and b:
+                return {"quote": excerpt(s, b), "url": url}, None
+    for url, page in pages.items():
+        for s in sentences(page["text"]):
+            m = CONSUMER_BUYER.search(s)
+            if m:
+                return None, {"quote": excerpt(s, m), "url": url}
+    return None, None
+
+
+def stage_evidence(pages, stage, roles):
+    """The first fact that answers "Right stage?", with its source; None if none does."""
+    if stage:
+        return {"answer": f"funding stage named: {stage['value']}", "url": stage.get("url", "")}
+    if roles >= 5:
+        return {"answer": f"{roles} open roles", "url": ""}
+    for url, page in pages.items():
+        links = {l for l in page.get("links", []) if JOB_LINK.search(l)}
+        if re.search(r"career|/jobs?\b", url, re.I) and len(links) >= 5:
+            return {"answer": f"{len(links)} open roles listed", "url": url}
+        if re.search(r"pricing|plans", url, re.I):
+            for line in page["text"].split("\n"):
+                if len(line.split()) <= 6 and ENTERPRISE_TIER.search(line.strip()):
+                    return {"answer": f"enterprise tier on pricing: “{line.strip()}”", "url": url}
+    return None
 def sentences(text):
     for line in text.split("\n"):
         for s in re.split(r"(?<=[.!?])\s+", line):
@@ -129,9 +173,9 @@ def extract(pages, company=None):
         if m:
             stage = {"value": "Series " + m.group(1), "url": url}
             break
-    product = find(SAAS, pages)
+    b2b, not_b2b = b2b_evidence(pages)
     return {"signals": signals, "certified": cert, "cert_badge": badge, "stage": stage,
-            "b2b_saas": product if product and find(BUYER, pages) else None}
+            "b2b_saas": b2b, "not_b2b": not_b2b}
 
 
 def score(signals):
@@ -237,26 +281,44 @@ def headcount_of(pages, company=None):
     return None
 
 
-def missing_facts(facts, contacts, known=()):
-    s = facts["signals"]
-    out = []
-    if not facts["b2b_saas"]:
-        out.append("saas")
-    if not facts["stage"] and "growth" not in known:  # funding news already gives the round
-        out.append("growth")
-    out += [k for k in ("compliance_intent", "enterprise_pressure") if not s.get(k)]
-    if not contacts:
-        out.append("contact")
-    return out
 
 
-def research(domain, base=None, headcount=None, name=None, known=()):
+# ---------- the research loop: the Session 2 Evidence Map ("The Evidence Map - Sprinto") ----------
+# Judgment: can I decide whether this company fits the ICP? Each question: the pages that answer it,
+# how many fetches it is worth, what happens if it stays unanswered, and whether one answer ends it all.
+EVIDENCE_MAP = [
+    {"key": "certified", "question": "Already certified?", "data": "a named certification, or a trust page",
+     "pages": ("security", "trust"), "limit": 1, "unanswered": "treat as not certified, flag it",
+     "short_circuit": "YES: disqualify and stop"},
+    {"key": "b2b_saas", "question": "B2B SaaS?", "data": "a product description naming a business buyer",
+     "pages": ("product", "platform", "solutions", "about", "company"), "limit": 1,
+     "unanswered": "manual review", "short_circuit": "NO: disqualify and stop"},
+    {"key": "stage", "question": "Right stage?",
+     "data": "funding stage named, five or more open roles, or an enterprise tier on the pricing page",
+     "pages": ("careers", "jobs", "pricing", "plans", "customers"), "limit": 2,
+     "unanswered": "qualify at lower rank, flagged", "short_circuit": None},
+]
+# with the fetches the map leaves (4 beyond the homepage in all): Rubric 2 signals and the Rubric 3 contact
+EXTRA = [("compliance_intent", ("careers", "jobs")), ("enterprise_pressure", ("customers", "pricing", "enterprise")),
+         ("contact", ("team", "leadership", "about", "company"))]
+EXTRA_PATHS = [(p, {q["key"]}) for q in EVIDENCE_MAP for p in q["pages"]] + \
+              [(p, {k}) for k, ps in EXTRA for p in ps]  # every path prefix the loop may read
+
+
+def answers(facts, read, stage_ev):
+    """Each Evidence Map question: "yes", "no" or None (unanswered), decided in code from filled fields."""
+    return {"certified": "yes" if facts["certified"] else "no" if read & {"security", "trust"} else None,
+            "b2b_saas": "yes" if facts["b2b_saas"] else "no" if facts["not_b2b"] else None,
+            "stage": "yes" if stage_ev else None}
+
+
+def research(domain, base=None, headcount=None, name=None, known=(), news_stage=None):
     """Run the scraper loop for one company and return a lead record. `known`: fields already
-    supplied by another source (funding news gives "growth")."""
+    supplied by another source (funding news gives "growth"); news_stage: the round named in the news."""
     from . import jobs
     domain = domain_of(domain)
     site = Site(domain, base)
-    telemetry = {"pages": [], "failures": [], "extra_fetches": 0, "cap": MAX_EXTRA, "stopped": ""}
+    telemetry = {"pages": [], "failures": [], "extra_fetches": 0, "cap": MAX_EXTRA, "stopped": "", "loop": []}
     board, job_list, job_tried = None, [], False
 
     def facts_now():
@@ -264,6 +326,10 @@ def research(domain, base=None, headcount=None, name=None, known=()):
         for k, v in jobs.signals(job_list, board[1] if board else "").items():
             f["signals"][k] = f["signals"][k] or v
         return f
+
+    def stage_now(f):
+        named = f["stage"] or ({"value": news_stage, "url": "funding news"} if news_stage else None)
+        return stage_evidence({**site.pages, **jobs.as_pages(job_list)}, named, len(job_list))
     lead = {"id": domain, "domain": domain, "company": name or domain.split(".")[0].title(),
             "source": "live_scrape", "telemetry": telemetry,
             "scraped_at": datetime.datetime.now(datetime.timezone.utc).isoformat()}
@@ -290,73 +356,120 @@ def research(domain, base=None, headcount=None, name=None, known=()):
         break
 
     company = domain.split(".")[0]
-    if not first_error:
-        used = set()  # path prefixes already spent: one careers page, not four job ads
-        while True:
-            facts = facts_now()
+    used, spent = set(), {q["key"]: 0 for q in EVIDENCE_MAP}  # path prefixes read; fetches per question
+    while not first_error:
+        facts = facts_now()
+        a = answers(facts, used, stage_now(facts))
+        if a["certified"] == "yes":
+            telemetry["stopped"] = "short-circuit: already certified (Evidence Map: disqualify and stop)"
+            break
+        if not board:  # the company's own Greenhouse / Lever board, linked from a page read
+            board = next(filter(None, (jobs.board_of(p["links"], u) for u, p in site.pages.items())), None)
+        links = {}
+        for p in list(site.pages.values()):
+            for l in p["links"]:
+                l = urllib.parse.urljoin(site.base, l)
+                anchor = urllib.parse.urlsplit(l).fragment.lower()  # /platform#security-standards
+                l = l.split("#")[0].split("?")[0]
+                if l.startswith(("http://", "https://")) and domain_of(l) == domain and l not in site.pages:
+                    segs = [s for s in urllib.parse.urlsplit(l).path.lower().split("/") if s][:2]
+                    segs += [anchor] if anchor else []
+                    # match on the first or second segment (/company/about); prefer the shortest path
+                    for path, _ in EXTRA_PATHS:
+                        if path not in used and any(s.startswith(path) for s in segs):
+                            if path not in links or len(segs) < links[path][0]:
+                                links[path] = (len(segs), l)
+        # a "no" on B2B SaaS may still be the homepage's consumer page: its one fetch looks for a business buyer
+        if a["b2b_saas"] == "no" and (spent["b2b_saas"] >= 1 or not any(p in links for p in EVIDENCE_MAP[1]["pages"])):
+            telemetry["stopped"] = "short-circuit: not B2B SaaS (Evidence Map: disqualify and stop)"
+            break
+        if telemetry["extra_fetches"] >= MAX_EXTRA:
+            open_q = [q["question"] for q in EVIDENCE_MAP if a[q["key"]] is None]
+            telemetry["stopped"] = f"limit reached ({MAX_EXTRA} pages)" + (f", unanswered: {', '.join(open_q)}" if open_q else "")
+            break
+        pick, why = None, None
+        for q in EVIDENCE_MAP:  # the map's questions first, in its order, each within its own limit
+            if a[q["key"]] in (None, "no") and not (q["key"] == "certified" and a["certified"] == "no") \
+                    and spent[q["key"]] < q["limit"]:
+                if q["key"] == "stage" and board and not job_tried:
+                    pick, why = "board", q["key"]  # one request: every open role (count, titles, text)
+                    break
+                path = next((p for p in q["pages"] if p in links), None)
+                if path:
+                    pick, why = path, q["key"]
+                    break
+        if not pick:  # map settled as far as it can be: spend what is left on Rubric 2 and Rubric 3 fields
             contacts = find_contacts(site.pages, company)
-            if facts["certified"]:
-                telemetry["stopped"] = "short_circuit: already certified"
-                break
-            missing = missing_facts(facts, contacts, known)
-            if not board:  # the company's own Greenhouse / Lever board, linked from a page read
-                board = next(filter(None, (jobs.board_of(p["links"], u) for u, p in site.pages.items())), None)
-            links = {}
-            for p in list(site.pages.values()):
-                for l in p["links"]:
-                    l = urllib.parse.urljoin(site.base, l)
-                    anchor = urllib.parse.urlsplit(l).fragment.lower()  # /platform#security-standards
-                    l = l.split("#")[0].split("?")[0]
-                    if l.startswith(("http://", "https://")) and domain_of(l) == domain and l not in site.pages:
-                        segs = [s for s in urllib.parse.urlsplit(l).path.lower().split("/") if s][:2]
-                        segs += [anchor] if anchor else []
-                        # match on the first or second segment (/company/about); prefer the shortest path
-                        for path, _ in EXTRA_PATHS:
-                            if path not in used and any(s.startswith(path) for s in segs):
-                                if path not in links or len(segs) < links[path][0]:
-                                    links[path] = (len(segs), l)
-            if "cert" not in [f for path, fields in EXTRA_PATHS if path in used for f in fields] \
-                    and any(path in links for path, fields in EXTRA_PATHS if "cert" in fields):
-                missing.insert(0, "cert")  # read the security/trust page before claiming a gap
-            if not missing:
-                telemetry["stopped"] = "enough: all required fields filled"
-                break
-            if telemetry["extra_fetches"] >= MAX_EXTRA:
-                telemetry["stopped"] = f"cap reached, still missing: {', '.join(missing)}"
-                break
-            if board and not job_tried and missing[0] != "cert" \
-                    and set(missing) & {"compliance_intent", "enterprise_pressure", "growth"}:
-                job_tried = True  # one request: every open role with its description
-                telemetry["extra_fetches"] += 1
-                try:
-                    job_list = jobs.read_board(board[0])
-                    telemetry["pages"].append(f"{board[1]} (job board: {len(job_list)} roles)")
-                except ScrapeError as e:
-                    telemetry["failures"].append({"url": board[0], "reason": str(e)})
-                continue
-            pick = next((path for want in missing for path, fields in EXTRA_PATHS
-                         if want in fields and path in links), None)
-            if not pick:
-                telemetry["stopped"] = f"no more relevant pages, still missing: {', '.join(missing)}"
-                break
-            used.add(pick)
-            telemetry["extra_fetches"] += 1
-            read(links[pick][1])
+            for field, paths in EXTRA:
+                missing = not contacts if field == "contact" else not facts["signals"].get(field)
+                if missing and field == "compliance_intent" and board and not job_tried:
+                    pick, why = "board", field
+                    break
+                path = next((p for p in paths if p in links), None) if missing else None
+                if path:
+                    pick, why = path, field
+                    break
+        if not pick:
+            open_q = [q["question"] for q in EVIDENCE_MAP if a[q["key"]] is None]
+            telemetry["stopped"] = ("no page left for: " + ", ".join(open_q)) if open_q else \
+                "enough evidence: every Evidence Map question answered"
+            break
+        telemetry["extra_fetches"] += 1
+        if why in spent:
+            spent[why] += 1
+        if pick == "board":
+            job_tried = True
+            telemetry["loop"].append(f"{why} -> job board")
+            try:
+                job_list = jobs.read_board(board[0])
+                telemetry["pages"].append(f"{board[1]} (job board: {len(job_list)} roles)")
+            except ScrapeError as e:
+                telemetry["failures"].append({"url": board[0], "reason": str(e)})
+            continue
+        used.add(pick)
+        telemetry["loop"].append(f"{why} -> /{pick}")
+        read(links[pick][1])
 
     facts = facts_now()
+    st = stage_now(facts)
     lead["jobs"] = {"board": board[1], "roles": len(job_list)} if job_list else None
     lead["headcount"] = headcount or headcount_of(site.pages, company)
     contact, early = pick_contact(find_contacts(site.pages, company), lead["headcount"], site.pages)
     total, rows = score(facts["signals"])
     lead.update(score=total, breakdown=rows, band=band(total), contact=contact, early_rule=early,
-                stage=facts["stage"]["value"] if facts["stage"] else None,
-                certified=facts["certified"], cert_badge=facts["cert_badge"], b2b_saas=facts["b2b_saas"])
+                stage=facts["stage"]["value"] if facts["stage"] else news_stage,
+                certified=facts["certified"], cert_badge=facts["cert_badge"], b2b_saas=facts["b2b_saas"],
+                not_b2b=facts["not_b2b"], stage_evidence=st,
+                cert_checked=bool(facts["certified"] or used & {"security", "trust"}))
     finalise(lead, failed=first_error)
     return lead
 
 
+def evidence_map(lead):
+    """The three answers as the lead card shows them: question, answer, evidence, what happens next."""
+    st = lead.get("stage_evidence") or ({"answer": f"funding stage named: {lead['stage']}", "url": "funding news"}
+                                        if lead.get("stage") else None)
+    cert, badge = lead.get("certified"), lead.get("cert_badge")
+    ev = lambda v: v if isinstance(v, dict) else {}  # demo records store True, not a quote
+    b2b, not_b2b = lead.get("b2b_saas"), lead.get("not_b2b")
+    return [
+        {"question": "Already certified?", "answer": "yes" if cert else "possibly" if badge else
+         "no" if lead.get("cert_checked") else "unanswered",
+         "evidence": ev(cert or badge).get("quote", ""), "url": ev(cert or badge).get("url", ""),
+         "then": "disqualified" if cert else "human check of the trust page" if badge else
+         "" if lead.get("cert_checked") else "treated as not certified, flagged"},
+        {"question": "B2B SaaS?", "answer": "yes" if b2b else "no" if not_b2b else "unanswered",
+         "evidence": ev(b2b or not_b2b).get("quote", ""), "url": ev(b2b or not_b2b).get("url", ""),
+         "then": "" if b2b else "disqualified" if not_b2b else "manual review"},
+        {"question": "Right stage?", "answer": "yes" if st else "unanswered",
+         "evidence": (st or {}).get("answer", ""), "url": (st or {}).get("url", ""),
+         "then": "" if st else "qualifies at lower rank, flagged"},
+    ]
+
+
 def finalise(lead, failed=None):
-    """Apply the Rubric 1 gate and collect triage flags."""
+    """Apply the Evidence Map's short-circuits and fallbacks, then decide ICP fit. ICP fit is what
+    unlocks Hunter.io and drafting (components map: contacts only after "enough evidence")."""
     flags = []
     if failed:
         lead["band"] = "scrape_failed"
@@ -367,20 +480,33 @@ def finalise(lead, failed=None):
     elif lead.get("stage") and lead["stage"] not in ("Series A", "Series B", "Series C"):
         lead["band"] = "drop"
         flags.append(f"{lead['stage']} is outside Series A to C.")
+    elif lead.get("not_b2b") and not lead.get("b2b_saas") and "b2b_saas" in lead:
+        lead["band"] = "drop"
+        flags.append(f"Not B2B SaaS: disqualified (the site sells to people: “{lead['not_b2b']['quote'][:120]}”).")
     else:
+        hold = []
         if lead.get("cert_badge"):
             b = lead["cert_badge"]
-            flags.append(f"Possibly certified (“{b['quote']}” on {b['url']}): check their trust page; drop if certified.")
+            hold.append(f"Possibly certified (“{b['quote']}” on {b['url']}): check their trust page; drop if certified.")
         if not lead.get("b2b_saas"):
-            flags.append("B2B SaaS not confirmed: manual review.")
-        if not lead.get("stage"):
-            flags.append("Funding stage not found.")
-        if flags and lead["band"] == "qualify":
+            hold.append("B2B SaaS not confirmed (no sentence names a business buyer): manual review.")
+        flags += hold
+        if hold and lead["band"] == "qualify":
             lead["band"] = "review"
+        if not (lead.get("stage_evidence") or lead.get("stage")):
+            flags.append("Right stage not confirmed (no funding stage, 5+ open roles or enterprise tier): ranked lower.")
+        if "cert_checked" in lead and not lead.get("cert_checked") and not lead.get("cert_badge"):
+            flags.append("No /security or /trust page to check: treated as not certified.")
     if not failed:
         if not lead.get("contact"):
             flags.append("No decision-maker found: human triage. Do not go lower than the ladder.")
         elif not lead["contact"].get("email"):
             flags.append("Contact email not published: add a verified address before real outreach.")
     lead["flags"] = flags
+    confirmed = bool(lead.get("b2b_saas")) or "b2b_saas" not in lead  # older records: no map was run
+    lead["icp"] = {
+        "fit": lead["band"] in ("qualify", "review") and confirmed and not lead.get("cert_badge"),
+        "stage_confirmed": bool(lead.get("stage_evidence") or lead.get("stage")),
+    }
+    lead["evidence_map"] = evidence_map(lead)
     return lead

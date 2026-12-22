@@ -56,14 +56,24 @@ function diff(a, b) { // word-level LCS
 
 // ---------- leads ----------
 // A company that research disqualified under Rubric 1 (certified, wrong stage) is a rejection, not a score.
-const gated = l => l.certified || (l.flags || []).some(f => f.includes("outside Series A"));
+const gated = l => l.certified || (l.flags || []).some(f => f.includes("outside Series A") || f.startsWith("Not B2B SaaS"));
+const ANSWER = { yes: "ok", no: "ok", possibly: "warn", unanswered: "warn" };
+function evidenceMap(l) {
+  if (!l.evidence_map) return "";
+  const fit = l.icp && l.icp.fit;
+  return `<div class="small"><b>Evidence Map</b> ${fit ? badge("ICP-fit: contacts and draft unlocked", "ok") : l.band === "drop" || l.band === "scrape_failed" ? "" : badge("not ICP-fit yet: a human answers first", "warn")}
+    <table><tr><th>Question</th><th>Answer</th><th>Evidence</th><th>Then</th></tr>${l.evidence_map.map(q => `<tr><td>${esc(q.question)}</td>
+      <td>${badge(q.answer, q.then === "disqualified" ? "bad" : ANSWER[q.answer])}</td>
+      <td>${q.evidence ? `“${esc(q.evidence)}”` : `<span class="muted">none found</span>`}${q.url && q.url.startsWith("http") ? "<br>" + link(q.url) : q.url ? ` <span class="muted">(${esc(q.url)})</span>` : ""}</td>
+      <td class="muted">${esc(q.then)}</td></tr>`).join("")}</table></div>`;
+}
 function leads() {
   const excluded = S.leads.filter(l => l.excluded);
   const scored = S.leads.filter(l => !l.excluded && !gated(l) && l.band !== "scrape_failed");
   return `<h1>Lead discovery</h1><p class="sub">Rubric 1 shortlists ${S.shortlist_size} companies from funding news → research reads each company's public site and job board → Rubric 2 scores it and Rubric 3 picks the contact. Every company ends <b>scored</b> or <b>rejected, with the reason</b>.</p>
   ${S.has_demo ? `<div class="banner warn">Rows marked “demo” are invented sample data. <button data-act="clear-demo">Remove demo data</button></div>` : ""}
   ${runPanel()}
-  <h2>Scored leads <span class="muted small">(${scored.length}, highest first: 70+ qualify, 40 to 69 review, under 40 drop)</span></h2>
+  <h2>Scored leads <span class="muted small">(${scored.length}; ICP-fit first, then highest score: 70+ qualify, 40 to 69 review, under 40 drop)</span></h2>
   ${scored.length ? scored.map(leadCard).join("") : `<div class="card muted">No scored leads yet. Run discovery above.</div>`}
   ${waitingPanel()}
   ${rejectedPanel()}
@@ -88,10 +98,10 @@ function runPanel() {
       : `Reads ${S.feeds.length} public funding feeds (robots.txt obeyed). Takes a few minutes; nothing is sent.`}</span>
     <a href="/api/daily-record.csv" download="daily-record.csv" style="margin-left:auto" class="small">Download daily record (CSV)</a></div>
     <p class="small muted" style="margin:6px 0 0">${S.schedule.at ? `Scheduled: weekdays at ${esc(S.schedule.at)} while this app is open · next ${esc((S.schedule.next || "").replace("T", " "))}${S.schedule.last ? " · last " + esc(S.schedule.last.replace("T", " ")) : ""}` : "No in-app schedule (DAILY_RUN_AT=off)."}
-      · Contacts: site pages${S.hunter ? ` + Hunter.io (qualify/review only, max ${S.hunter_per_run} per run${run.hunter_left != null ? `, ${S.hunter_per_run - run.hunter_left} used ${run.running ? "so far" : "last run"}` : ""})` :" only (set HUNTER_API_KEY to add Hunter.io)"}</p>
+      · Contacts: site pages${S.hunter ? ` + Hunter.io (ICP-fit leads only, max ${S.hunter_per_run} per run${run.hunter_left != null ? `, ${S.hunter_per_run - run.hunter_left} used ${run.running ? "so far" : "last run"}` : ""})` :" only (set HUNTER_API_KEY to add Hunter.io)"}</p>
     <div class="row" style="margin-top:10px;align-items:stretch">
       ${step("funding stories", d.length)}${step("rejected", n("rejected"), "bad")}${step("needs website", n("needs_website"), "warn")}
-      ${step("shortlisted, waiting", n("shortlisted"))}${step("scored", n("scored"), "ok")}${n("failed") ? step("site unreadable", n("failed"), "bad") : ""}</div></section>`;
+      ${step("shortlisted, waiting", n("shortlisted"))}${step("scored", n("scored"))}${step("ICP-fit", d.filter(r => r.icp_fit).length, "ok")}${n("failed") ? step("site unreadable", n("failed"), "bad") : ""}</div></section>`;
 }
 function storyCell(r) {
   return `<td><b>${esc(r.company)}</b><br><span class="small muted">${esc(r.stage || "round not named")} · ${esc(r.amount)}${r.published ? " · " + esc(r.published.slice(0, 10)) : ""}</span></td>
@@ -129,6 +139,7 @@ function leadCard(l) {
     ${l.early_rule ? badge("<50 people: CTO/Founder rule", "warn") : ""}</p>
   ${l.funding ? `<p class="small"><b>Rubric 1 passed:</b> ${esc(l.funding.stage || l.stage || "round not named")} · ${esc(l.funding.amount)}${l.funding.published ? " · " + esc(l.funding.published.slice(0, 10)) : ""} · “${esc(l.funding.headline)}” ${link(l.funding.url)}</p>` : ""}
   ${l.jobs ? `<p class="small muted">Job board read: ${l.jobs.roles} open roles · ${link(l.jobs.board)}</p>` : ""}
+  ${evidenceMap(l)}
   ${(l.flags || []).map(f => `<div class="banner warn">${esc(f)}</div>`).join("")}
   ${l.certified ? `<blockquote>${esc(l.certified.quote)}<br>${link(l.certified.url)}</blockquote>` : ""}
   <details><summary>Score breakdown, evidence and telemetry</summary>

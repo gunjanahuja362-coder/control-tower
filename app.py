@@ -44,7 +44,9 @@ def now():
 
 
 def state(store):
-    leads = sorted(store.all("leads"), key=lambda l: -l["score"])
+    # ICP-fit first; within that, "Right stage?" unanswered ranks lower (Evidence Map fallback); then score
+    leads = sorted(store.all("leads"), key=lambda l: (not (l.get("icp") or {}).get("fit"),
+                                                      not (l.get("icp") or {}).get("stage_confirmed", True), -l["score"]))
     for l in leads:
         l["excluded"] = drafting.is_excluded(store, l["domain"], l.get("company"))
         d = store.get("drafts", l["id"])
@@ -77,12 +79,17 @@ def outcome(lead):
     """Every researched company ends in one of two states: scored (Rubric 2 band) or rejected (why)."""
     if lead["band"] == "scrape_failed":
         return {"status": "failed", "note": lead["flags"][0]}
-    gate = next((f for f in lead["flags"] if f.startswith("Already certified") or "outside Series A" in f), None)
+    gate = next((f for f in lead["flags"] if f.startswith(("Already certified", "Not B2B SaaS"))
+                 or "outside Series A" in f), None)
     if gate:
         quote = f" “{lead['certified']['quote'][:120]}”" if lead.get("certified") else ""
         return {"status": "rejected", "note": f"Rubric 1 at research: {gate}{quote}"}
-    return {"status": "scored", "score": lead["score"], "band": lead["band"],
-            "note": f"Rubric 2: {lead['score']}/100, {lead['band']}"}
+    icp = lead.get("icp") or {}
+    fit = "ICP-fit" if icp.get("fit") else "not ICP-fit yet: " + "; ".join(
+        f["question"] + " " + f["answer"] for f in lead.get("evidence_map", []) if f["answer"] != "yes"
+        and f["question"] != "Already certified?" or f["answer"] == "possibly")
+    return {"status": "scored", "score": lead["score"], "band": lead["band"], "icp_fit": bool(icp.get("fit")),
+            "note": f"Rubric 2: {lead['score']}/100, {lead['band']}" + (f"; {fit}" if lead["band"] != "drop" else "")}
 
 
 RUN = {"running": False}  # the one pipeline run in progress (in memory; one user, localhost)
@@ -155,7 +162,8 @@ def research(store, domain, segment="", headcount=None, discovered=None, hunter_
             store.put("discovered", event["id"], dict(event, status="rejected",
                                                       note="Rubric 1: Existing Sprinto customer: never researched."))
         raise Problem("Existing customer or excluded domain: not researched or pitched.", 422)
-    lead = scoring.research(domain, headcount=headcount, name=name, known={"growth"} if event else ())
+    lead = scoring.research(domain, headcount=headcount, name=name, known={"growth"} if event else (),
+                            news_stage=event.get("stage") if event else None)
     if event:
         discovery.apply_news(lead, event)
     lead["telemetry"]["hunter"] = hunter.enrich(lead, scoring.LADDER, budget=hunter_budget)  # after the band is final
@@ -183,7 +191,8 @@ def daily_record(store):
     w.writerow(["company", "domain", "funding", "score", "band", "contact", "title", "email", "email_source",
                 "evidence", "draft_status", "flags", "researched_at"])
     for l in sorted(store.all("leads"), key=lambda l: -l["score"]):
-        if l["band"] not in ("qualify", "review") or l["source"] == "demo_fixture":
+        if l["band"] not in ("qualify", "review") or l["source"] == "demo_fixture" \
+                or not (l.get("icp") or {"fit": True}).get("fit"):  # components map: ICP-fit companies only
             continue
         c, e, d = l.get("contact") or {}, events.get(l["domain"]) or {}, store.get("drafts", l["id"]) or {}
         evidence = " | ".join(f"{r['key']}: {r['evidence']['quote'][:160]}" for r in l.get("breakdown", [])
