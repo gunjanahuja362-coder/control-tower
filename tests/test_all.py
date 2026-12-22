@@ -593,6 +593,17 @@ class Tower(unittest.TestCase):
             self.assertEqual(len(calls), 2)
             self.assertIn("used up", note)
             self.assertEqual(hunter.PER_RUN, 15)
+
+            # live run 22 Dec: "Hunter.io failed (HTTPError)" hid the reason; show Hunter's own message
+            import io
+
+            def refuse(url):
+                body = io.BytesIO(b'{"errors":[{"id":"authentication_failed","details":"No user found for the API key supplied"}]}')
+                raise urllib.error.HTTPError(url, 401, "Unauthorized", {}, body)
+            lead = {"domain": "b.example", "band": "review", "contact": None, "flags": []}
+            note = hunter.enrich(lead, scoring.LADDER, get=refuse)
+            self.assertIn("HTTP 401: authentication_failed No user found", note)
+            self.assertNotIn("test", note)  # the key never appears
         finally:
             os.environ.pop("HUNTER_API_KEY", None)
 

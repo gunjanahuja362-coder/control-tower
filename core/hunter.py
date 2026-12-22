@@ -8,12 +8,24 @@ returns, and only a person whose position is on the Rubric 3 ladder.
 import json
 import os
 import re
+import urllib.error
 import urllib.parse
 import urllib.request
 
 API = "https://api.hunter.io/v2/domain-search"
 MIN_CONFIDENCE = 70
 PER_RUN = int(os.getenv("HUNTER_PER_RUN", "15"))  # owner's cap: at most 15 lookups per discovery run
+
+
+def _reason(err):
+    """Hunter's own error text ({"errors": [{"id", "details"}]}), never the request URL (it holds the key)."""
+    try:
+        with err:
+            e = (json.loads(err.read() or b"{}").get("errors") or [{}])[0]
+        text = f"{e.get('id', '')} {e.get('details', '')}".strip()
+    except Exception:
+        text = ""
+    return re.sub(r"api_key=\S+", "api_key=…", text)[:160] or "no details"
 
 
 def _get(url):
@@ -54,6 +66,8 @@ def enrich(lead, ladder, get=_get, budget=None):
         budget["left"] -= 1
     try:
         data = get(API + "?" + urllib.parse.urlencode({"domain": lead["domain"], "api_key": key, "limit": 20}))
+    except urllib.error.HTTPError as e:
+        return f"Hunter.io failed (HTTP {e.code}: {_reason(e)}); contact unchanged."
     except Exception as e:
         return f"Hunter.io failed ({type(e).__name__}); contact unchanged."
     found = candidates(data, ladder, lead.get("early_rule"))
