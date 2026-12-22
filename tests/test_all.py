@@ -512,6 +512,102 @@ class Tower(unittest.TestCase):
         finally:
             os.environ.pop("HUNTER_API_KEY", None)
 
+    def _agent_world(self, slots=None, fail=None):
+        from core import agent
+        calls = {"sent": [], "booked": [], "crm": [], "suppressed": [], "cal": 0}
+        def err(name):
+            kind = (fail or {}).get(name)
+            if kind:
+                raise agent.ToolError(f"{name} {kind}", permanent=(kind == "permanent"))
+        def send_email(th, body):
+            err("send_email"); calls["sent"].append(body); return "m1"
+        def check_calendar(after, n):
+            calls["cal"] += 1; err("check_calendar")
+            return slots or [f"2026-12-{d}T{h}:00:00+05:30" for d in (24, 26, 29, 30) for h in (11, 15, 17)]
+        def is_free(iso):
+            err("check_calendar"); return iso != "2026-12-24T09:00:00+05:30"
+        def book_meeting(th, iso):
+            err("book_meeting"); calls["booked"].append(iso); return {"id": "e1"}
+        def update_crm(th):
+            err("update_crm"); calls["crm"].append(th["company"]); return "c1"
+        tools = {"send_email": send_email, "check_calendar": check_calendar, "is_free": is_free,
+                 "book_meeting": book_meeting, "update_crm": update_crm,
+                 "suppress": lambda a: calls["suppressed"].append(a)}
+        th = agent.new_thread({"id": "L1", "company": "Northwind Pay", "contact": {"name": "Priya Nair"}},
+                              {}, "info@dayoneconsulting.in")
+        return agent, th, tools, calls
+
+    def test_reply_meaning_table_session5(self):
+        os.environ.pop("ANTHROPIC_API_KEY", None)
+        agent, th, tools, calls = self._agent_world()
+        self.assertEqual(agent.handle_reply(th, "Sounds great, let's talk.", tools)["label"], "interested")
+        self.assertEqual(th["state"]["meeting_status"], "pending_confirmation")
+        self.assertEqual(len(th["state"]["times_proposed"]), 3)
+        self.assertIn("Northwind Pay", calls["sent"][-1])               # company name kept in the body
+        # Critical: not interested -> suppressed, no further outreach
+        agent2, th2, tools2, calls2 = self._agent_world()
+        agent2.handle_reply(th2, "Not a fit, please remove us.", tools2)
+        self.assertEqual(th2["state"]["reply_status"], "not_interested")
+        self.assertEqual(calls2["suppressed"], ["info@dayoneconsulting.in"])
+        # High: maybe -> a human, not force-classified, nothing sent
+        agent3, th3, tools3, calls3 = self._agent_world()
+        agent3.handle_reply(th3, "Maybe next quarter, let's see how things go.", tools3)
+        self.assertEqual(th3["state"]["reply_status"], "maybe")
+        self.assertTrue(th3["needs_human"]); self.assertEqual(calls3["sent"], [])
+        self.assertIn("stay silent", [e["action"] for e in th3["log"]])
+
+    def test_scheduling_to_booked_meeting(self):
+        os.environ.pop("ANTHROPIC_API_KEY", None)
+        agent, th, tools, calls = self._agent_world()
+        agent.handle_reply(th, "Interested, happy to chat.", tools)
+        r = agent.handle_reply(th, "Thursday 11 works for me, see you then.", tools)
+        self.assertEqual(r["label"], "confirms_time")
+        # three slots were offered and the rule reader cannot tell which: a human, never a guess
+        self.assertEqual(calls["booked"], []); self.assertTrue(th["needs_human"])
+        agent, th, tools, calls = self._agent_world(slots=["2026-12-24T11:00:00+05:30"])
+        agent.handle_reply(th, "Interested, happy to chat.", tools)
+        agent.handle_reply(th, "That works, book it.", tools)
+        self.assertEqual(calls["booked"], ["2026-12-24T11:00:00+05:30"])
+        st = th["state"]
+        self.assertEqual((st["meeting_status"], st["crm_logged"], th["status"]), ("confirmed", True, "booked"))
+
+    def test_counter_proposal_never_reoffers_and_caps(self):
+        os.environ.pop("ANTHROPIC_API_KEY", None)
+        agent, th, tools, calls = self._agent_world()
+        agent.handle_reply(th, "Interested, happy to chat.", tools)
+        first = list(th["state"]["times_proposed"])
+        agent.handle_reply(th, "None of those, how about next week instead?", tools)
+        self.assertEqual(th["state"]["reply_round"], 1)
+        self.assertFalse(set(first) & set(th["state"]["times_proposed"]))   # rejected times not re-offered
+        for _ in range(3):
+            agent.handle_reply(th, "How about another day instead?", tools)
+        self.assertIn("counter-proposals", th["needs_human"])
+
+    def test_four_tool_failure_table_session5(self):
+        os.environ.pop("ANTHROPIC_API_KEY", None)
+        # check_calendar times out: retried (3), then escalated
+        agent, th, tools, calls = self._agent_world(fail={"check_calendar": "transient"})
+        agent.handle_reply(th, "Interested, happy to chat.", tools)
+        self.assertEqual(calls["cal"], 4); self.assertIn("check_calendar", th["needs_human"])
+        # send_email fails: retried, then skipped, the thread goes on
+        agent, th, tools, calls = self._agent_world(fail={"send_email": "permanent"})
+        agent.handle_reply(th, "Interested, happy to chat.", tools)
+        self.assertIn("skip", th["log"][-1]["detail"]); self.assertEqual(th["status"], "open")
+        # book_meeting permanent error: abort, zero retries
+        agent, th, tools, calls = self._agent_world(slots=["2026-12-24T11:00:00+05:30"],
+                                                    fail={"book_meeting": "permanent"})
+        agent.handle_reply(th, "Interested, happy to chat.", tools)
+        agent.handle_reply(th, "That works, book it.", tools)
+        self.assertEqual(th["status"], "aborted")
+        self.assertFalse([e for e in th["log"] if e["action"] == "book_meeting" and "retry" in e["detail"]])
+        # update_crm fails after booking: escalated the same cycle
+        agent, th, tools, calls = self._agent_world(slots=["2026-12-24T11:00:00+05:30"],
+                                                    fail={"update_crm": "transient"})
+        agent.handle_reply(th, "Interested, happy to chat.", tools)
+        agent.handle_reply(th, "That works, book it.", tools)
+        self.assertEqual(th["state"]["meeting_status"], "confirmed"); self.assertFalse(th["state"]["crm_logged"])
+        self.assertIn("update_crm", th["needs_human"])
+
     def test_b2b_check_is_strict(self):
         from core import scoring
         pg = lambda t, u="https://x.com/": {u: {"text": t, "links": []}}

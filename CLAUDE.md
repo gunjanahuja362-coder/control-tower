@@ -14,7 +14,10 @@ facing an audit or enterprise security pressure.
 Design feel: calm, high-trust operational tool. Never an auto-send machine or a vanity-metric chart.
 
 ## Hard rules (do not weaken without the owner asking)
-1. Nothing sends without an explicit human approval.
+1. Nothing sends without an explicit human approval. Exception (owner's decision, 22 Dec 2026, for
+   Demo Day): the agent's REPLIES in an existing thread send on their own, but only to TEST_INBOX
+   (info@dayoneconsulting.in), each one logged; first emails still need a click; "maybe / unclear"
+   replies go to a human.
 2. Outward mail uses Gmail OAuth only and goes only to `TEST_INBOX` (lab mode). Never to a prospect.
 3. Resend is for internal review-queue alerts only.
 4. Never research, draft for, or email an existing customer or excluded domain. Checked again at send.

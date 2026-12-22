@@ -32,15 +32,15 @@ Status key: DONE · IN PROGRESS · TODO · BLOCKED (waiting on a key or a decisi
 | 5 | **Google OAuth login** for the dashboard (only listed emails get in) | owner | TODO | Google OAuth client ID + secret, list of allowed emails |
 | 6 | Draft -> human edit -> **send via Gmail** to the demo inbox info@dayoneconsulting.in, company name kept in the body; at least 3 sends | S3/S5 | TODO | Gmail account to send from (same Google client) |
 | 7 | Feedback loop: store edits, feed them into later drafts, **learning graph** (disagreement per draft over time) | S3 | PARTLY (edits stored, retrieval, weekly score; no per-draft graph yet) | nothing |
-| 8 | **Reply reader**: poll Gmail for replies, label interested / needs more info / maybe / not interested / no reply, with reason and the exact words; suppression list | S4/S5 | TODO | decision below |
-| 9 | **Agent with tools** send_email, check_calendar, book_meeting, update_crm; tool descriptions in the 4-part form; state object (reply_status, calendar_checked, times_proposed, reply_round, meeting_status, crm_logged); retry table | S4 | TODO | decision below |
+| 8 | **Reply reader**: poll Gmail for replies, label interested / needs more info / maybe / not interested / no reply, with reason and the exact words; suppression list | S4/S5 | IN PROGRESS (reader done in core/agent.py; Gmail polling needs the Google client) | decided |
+| 9 | **Agent with tools** send_email, check_calendar, book_meeting, update_crm; tool descriptions in the 4-part form; state object (reply_status, calendar_checked, times_proposed, reply_round, meeting_status, crm_logged); retry table | S4 | IN PROGRESS: core/agent.py done and tested offline (state object, 4 tool descriptions, retry table, reply reading with Claude + cautious fallback, counter-proposal cap 3, silence hand-off); next: wire to Gmail/Calendar/HubSpot and the Live page | decided |
 | 10 | **Google Calendar**: free/busy check and invite in IST | S4 | TODO | calendar scope on the Google client |
 | 11 | **CRM**: write the meeting and outcome to HubSpot (or Zoho) | S4 | TODO | HubSpot private-app token |
 | 12 | **Live page** (8 panels): ICP-fit companies, review and send, counters, conversations, agent's reading, action log (incl. "chose not to reply"), meetings, disagreement score; updates without refresh | S5 | TODO | nothing |
 | 13 | **Evals**: test table (ICP match, reply meaning, four tool failures) with Critical/High/Low severity, harness, report | S5 | TODO | nothing |
 | 14 | Docs and demo script: full flow, decisions + proof metrics for the pitch | S1/S5 | TODO | nothing |
 
-## Decision the owner must make (hard rule 1)
+## Decision on hard rule 1: DECIDED 22 Dec (auto-reply to the demo inbox only; CRM = HubSpot)
 
 CLAUDE.md hard rule 1 says nothing sends without a human click. Demo Day (Session 5, slide 31)
 requires the agent to answer replies **without** clicking approve. Proposed change, scoped:
@@ -67,3 +67,5 @@ your Gmail added as a test user; scopes openid, email, gmail.send, gmail.modify,
   Meets Demo Day's minimum of 3; 5 needs more funding sources.
 - 22 Dec: strict B2B check pushed (commit 1352dd4); 35 tests pass. Replay: ORCA, Artly, GenWorks now
   "not B2B"; Stag manual review; Conduct, Maple, Solid still B2B yes.
+- 22 Dec: core/agent.py + 4 tests from the Session 5 tables (reply meaning; four tool failures;
+  scheduling to a booked meeting; counter-proposals never re-offer a rejected time). 39 tests pass.
