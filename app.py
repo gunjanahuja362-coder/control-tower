@@ -1,0 +1,443 @@
+#!/usr/bin/env python3
+"""Sprinto Outbound Control Tower.  Run: python3 app.py   then open http://127.0.0.1:8000"""
+import datetime
+import json
+import os
+import re
+import pathlib
+import sys
+import threading
+import urllib.parse
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+ROOT = pathlib.Path(__file__).parent
+
+
+def load_env(path=ROOT / ".env"):
+    if path.exists():
+        # utf-8-sig: Windows Notepad may add a byte-order mark that would corrupt the first key
+        for line in path.read_text(encoding="utf-8-sig").splitlines():
+            if "=" in line and not line.strip().startswith("#"):
+                k, v = line.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip().strip('"'))
+
+
+load_env()
+from core import discovery, drafting, hunter, mail, metrics, scoring  # noqa: E402  (after .env)
+from core.scraper import domain_of  # noqa: E402
+from core.store import open_store  # noqa: E402
+
+PAGES = {"/", "/leads", "/review", "/memory", "/metrics", "/outcomes"}
+STATIC = {"/app.js": "text/javascript", "/app.css": "text/css"}
+LOCK = threading.Lock()  # one decision at a time: no double sends
+
+
+class Problem(Exception):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def state(store):
+    leads = sorted(store.all("leads"), key=lambda l: -l["score"])
+    for l in leads:
+        l["excluded"] = drafting.is_excluded(store, l["domain"], l.get("company"))
+        d = store.get("drafts", l["id"])
+        l["draft_status"] = d["status"] if d else None
+    drafts = []
+    reviews = store.all("reviews")
+    for d in store.all("drafts"):
+        if d["status"] in ("pending", "send_unknown", "sending"):
+            lead = store.get("leads", d["lead_id"])
+            d["lead"] = lead
+            d["violations"] = drafting.check_rules(store, lead, d["subject"], d["body"])
+            # recomputed every time: a tripwire brings full review back to drafts already queued
+            d["review_mode"] = metrics.review_mode(reviews, d["segment"],
+                                                   (lead.get("contact") or {}).get("title", "unknown"), d["id"])
+            drafts.append(d)
+    drafts.sort(key=lambda d: d["created_at"])
+    return {"leads": leads, "drafts": drafts, "exclusions": store.all("exclusions"),
+            "corrections": sorted(store.all("corrections"), key=lambda c: c["created_at"], reverse=True),
+            "metrics": metrics.report(reviews), "rules": drafting.RULES, "score_floor": drafting.SCORE_FLOOR,
+            "schedule": dict(SCHEDULE), "hunter": bool(os.getenv("HUNTER_API_KEY")),
+            "mail_mode": mail.mode(), "test_inbox": os.getenv("TEST_INBOX"),
+            "ai": bool(os.getenv("ANTHROPIC_API_KEY")), "fatigue_at": metrics.FATIGUE_AT,
+            "has_demo": any(l["source"] == "demo_fixture" for l in leads),
+            "discovered": sorted(store.all("discovered"), key=lambda r: r.get("published") or r["found_at"],
+                                 reverse=True)[:200],
+            "feeds": discovery.feeds(), "run": dict(RUN), "shortlist_size": discovery.SHORTLIST}
+
+
+def outcome(lead):
+    """Every researched company ends in one of two states: scored (Rubric 2 band) or rejected (why)."""
+    if lead["band"] == "scrape_failed":
+        return {"status": "failed", "note": lead["flags"][0]}
+    gate = next((f for f in lead["flags"] if f.startswith("Already certified") or "outside Series A" in f), None)
+    if gate:
+        quote = f" “{lead['certified']['quote'][:120]}”" if lead.get("certified") else ""
+        return {"status": "rejected", "note": f"Rubric 1 at research: {gate}{quote}"}
+    return {"status": "scored", "score": lead["score"], "band": lead["band"],
+            "note": f"Rubric 2: {lead['score']}/100, {lead['band']}"}
+
+
+RUN = {"running": False}  # the one pipeline run in progress (in memory; one user, localhost)
+
+
+def run_pipeline(store, n=discovery.SHORTLIST, log=print):
+    """Daily workflow: feeds -> Rubric 1 -> shortlist of n -> research -> Rubric 2 + 3. Never sends."""
+    RUN.update(running=True, step="Reading funding feeds and applying Rubric 1", done=0, total=0,
+               started=now(), finished=None, error=None)
+    try:
+        found = discovery.discover(store, log=log)
+        picks = discovery.shortlist(store, n)
+        RUN.update(found=len(found), total=len(picks))
+        for i, row in enumerate(picks, 1):
+            RUN["step"] = f"Researching {row['company']} ({i} of {len(picks)})"
+            try:
+                research(store, row["domain"], discovered=row["id"])
+            except Problem as e:
+                log(f"{row['company']}: {e}")
+            except Exception as e:  # one bad site must not stop the run
+                store.put("discovered", row["id"], dict(row, status="failed", note=f"Research failed ({type(e).__name__})."))
+            RUN["done"] = i
+        RUN["step"] = "Finished"
+    except Exception as e:
+        RUN.update(step="Stopped", error=f"{type(e).__name__}: {e}")
+    finally:
+        RUN.update(running=False, finished=now())
+
+
+SCHEDULE = {"at": None, "next": None, "last": None}  # the in-app weekday trigger (components map: 8 AM)
+
+
+def next_run(after, at="08:00"):
+    """Next weekday (Mon-Fri) at `at`, local time, strictly after `after`."""
+    h, m = (int(x) for x in at.split(":"))
+    t = after.replace(hour=h, minute=m, second=0, microsecond=0)
+    if t <= after:
+        t += datetime.timedelta(days=1)
+    while t.weekday() >= 5:
+        t += datetime.timedelta(days=1)
+    return t
+
+
+def scheduler(store, at, sleep=None):
+    """Runs the pipeline every weekday at `at` while the app is open. Drafts only; never sends."""
+    import time
+    sleep = sleep or time.sleep
+    SCHEDULE["at"] = at
+    while True:
+        due = next_run(datetime.datetime.now(), at)
+        SCHEDULE["next"] = due.isoformat(timespec="minutes")
+        while datetime.datetime.now() < due:
+            sleep(min(60, max(1, (due - datetime.datetime.now()).total_seconds())))
+        with LOCK:
+            if RUN["running"]:
+                continue
+            RUN["running"] = True
+        SCHEDULE["last"] = datetime.datetime.now().isoformat(timespec="minutes")
+        run_pipeline(store, log=lambda *a: None)
+
+
+def research(store, domain, segment="", headcount=None, discovered=None):
+    """Research one company (typed in, or a funding-news candidate) and draft if it qualifies."""
+    event = store.get("discovered", discovered) if discovered else None
+    name = event["company"] if event else None
+    if drafting.is_excluded(store, domain, name):
+        if event:
+            store.put("discovered", event["id"], dict(event, status="rejected",
+                                                      note="Rubric 1: Existing Sprinto customer: never researched."))
+        raise Problem("Existing customer or excluded domain: not researched or pitched.", 422)
+    lead = scoring.research(domain, headcount=headcount, name=name, known={"growth"} if event else ())
+    if event:
+        discovery.apply_news(lead, event)
+    lead["telemetry"]["hunter"] = hunter.enrich(lead, scoring.LADDER)  # after the band is final
+    if event:
+        store.put("discovered", event["id"], dict(event, domain=lead["domain"], **outcome(lead)))
+    lead["source"] = "funding_news" if event else "live_scrape"
+    lead["segment"] = segment.strip() or "B2B SaaS"
+    store.put("leads", lead["id"], lead)
+    with LOCK:
+        _, note = drafting.make_draft(store, lead)
+    return lead, note
+
+
+def daily_record(store):
+    """Components map output: ICP-fit companies (qualify / review) with PoC email, evidence and status."""
+    import csv
+    import io
+    events = {r.get("domain"): r for r in store.all("discovered") if r.get("domain")}
+
+    def cell(v):  # scraped text is untrusted: never let a spreadsheet run it as a formula
+        v = "" if v is None else str(v)
+        return "'" + v if v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["company", "domain", "funding", "score", "band", "contact", "title", "email", "email_source",
+                "evidence", "draft_status", "flags", "researched_at"])
+    for l in sorted(store.all("leads"), key=lambda l: -l["score"]):
+        if l["band"] not in ("qualify", "review") or l["source"] == "demo_fixture":
+            continue
+        c, e, d = l.get("contact") or {}, events.get(l["domain"]) or {}, store.get("drafts", l["id"]) or {}
+        evidence = " | ".join(f"{r['key']}: {r['evidence']['quote'][:160]}" for r in l.get("breakdown", [])
+                              if r.get("evidence") and r.get("points"))
+        w.writerow([cell(x) for x in (l["company"], l["domain"], e.get("headline") or e.get("round"), l["score"],
+                                      l["band"], c.get("name"), c.get("title"), c.get("email"),
+                                      c.get("email_source") or ("site" if c.get("email") else ""), evidence,
+                                      d.get("status"), " / ".join(l.get("flags", [])), l.get("scraped_at"))])
+    return out.getvalue().encode("utf-8-sig")  # BOM: Excel on Windows reads it as UTF-8
+
+
+def decide(store, b):
+    draft = store.get("drafts", b.get("id", ""))
+    if not draft:
+        raise Problem("Draft not found.", 404)
+    if draft["status"] != "pending":
+        raise Problem(f"Draft is “{draft['status']}”, not pending. Check the outbox before doing anything else.", 409)
+    lead = store.get("leads", draft["lead_id"])
+    action = b.get("action")
+    why = str(b.get("why", "")).strip()
+    subject = str(b.get("subject", draft["subject"])).strip()
+    body = str(b.get("body", draft["body"])).replace("\r\n", "\n").strip()
+    changed = subject != draft["subject"] or body != draft["body"].strip()
+    if action == "approve" and changed:
+        raise Problem("The text was edited. Use Inline Edit so the correction is captured.")
+    if action == "edit" and not changed:
+        raise Problem("Nothing changed. Use Approve instead.")
+    if action in ("edit", "reject") and not why:
+        raise Problem("A short “why” is required.")
+    if action not in ("approve", "edit", "reject"):
+        raise Problem("Unknown action.")
+    tags = [t for t in b.get("tags", []) if t in ("hook", "body", "cta", "company context")]
+    if action == "edit" and not tags:
+        raise Problem("Pick at least one scope tag.")
+    delivery = None
+    if action != "reject":
+        if b.get("confirm") is not True:
+            raise Problem("Explicit human confirmation is required to send.")
+        violations = drafting.check_rules(store, lead, subject, body)
+        if violations:
+            raise Problem("Blocked: " + " ".join(violations), 422)
+        store.put("drafts", draft["id"], dict(draft, status="sending"))
+        try:
+            delivery = mail.send((lead.get("contact") or {}).get("email"), subject, body,
+                                 os.getenv("TOWER_OUTBOX", str(ROOT / "outbox")))
+        except Exception as e:
+            # it may or may not have left: never retry automatically
+            store.put("drafts", draft["id"], dict(draft, status="send_unknown"))
+            raise Problem(f"Send failed or unknown ({type(e).__name__}). Check the test inbox; not retried.", 502)
+    decision = {"approve": "approved", "edit": "edited", "reject": "rejected"}[action]
+    before = f"{draft['subject']}\n{draft['body']}"
+    after = f"{subject}\n{body}"
+    share = {"approved": 0, "rejected": 100}.get(decision, metrics.change_share(before, after))
+    rid = uuid.uuid4().hex[:12]
+    role = (lead.get("contact") or {}).get("title", "unknown")
+    # high severity: ticked by the reviewer, or found automatically in what the system wrote
+    others = [l["company"] for l in store.all("leads") if l["id"] != lead["id"]]
+    auto = drafting.severity(lead, draft["subject"], draft["body"], others)
+    severe = bool(b.get("severe")) or bool(auto)
+    store.put("reviews", rid, {"id": rid, "lead_id": lead["id"], "company": lead["company"], "decision": decision,
+              "score": share, "segment": draft["segment"], "role": role, "severe": severe, "severe_auto": auto, "at": now(),
+              "why": why, "delivery": delivery, "demo": lead["source"] == "demo_fixture"})
+    if decision != "approved":  # one record: draft, sent text and situation never split
+        store.put("corrections", rid, {"id": rid, "demo": lead["source"] == "demo_fixture", "draft": before, "created_at": now(), "why": why,
+                  "final": after if decision == "edited" else None, "severe": severe, "severe_auto": auto,
+                  "situation": {"company": lead["company"], "segment": draft["segment"], "stage": lead.get("stage"),
+                                "trigger": draft["trigger"], "role": role, "tags": tags}})
+    store.put("drafts", draft["id"], dict(draft, status=decision, subject=subject, body=body))
+    return {"ok": True, "decision": decision, "delivery": delivery}
+
+
+def post(store, path, b):
+    if path == "/api/decide":
+        with LOCK:
+            return decide(store, b)
+    if path == "/api/scrape":
+        domain = domain_of(str(b.get("domain", "")))
+        if "." not in domain:
+            raise Problem("Enter a company domain, such as company.com.")
+        head = str(b.get("headcount") or "")
+        lead, note = research(store, domain, str(b.get("segment") or ""), int(head) if head.isdigit() else None,
+                              str(b.get("discovered") or "") or None)
+        return {"ok": True, "lead": lead, "note": note}
+    if path == "/api/discover":
+        with LOCK:
+            if RUN["running"]:
+                raise Problem("A discovery run is already in progress.", 409)
+            RUN["running"] = True
+        threading.Thread(target=run_pipeline, args=(store,), kwargs={"log": lambda *a: None}, daemon=True).start()
+        return {"ok": True, "started": True}
+    if path == "/api/contact":
+        lead = store.get("leads", b.get("id", ""))
+        name, title, email = (str(b.get(k, "")).strip() for k in ("name", "title", "email"))
+        if not lead or not name or not title or "@" not in email:
+            raise Problem("Name, title and a valid email are required.")
+        rank = next((r for r, p in scoring.LADDER if re.search(rf"\b(?:{p})\b", title, re.I)), None)
+        if not rank:
+            raise Problem("That title is not on the decision-maker ladder.")
+        if lead.get("early_rule") and rank < 3:
+            raise Problem("Under 50 people: route to the CTO or Founder.")
+        if drafting.is_excluded(store, email):
+            raise Problem("That address is on an excluded domain.", 422)
+        lead["contact"] = {"name": name, "title": title, "rank": rank, "email": email, "url": "added by reviewer"}
+        lead["flags"] = [f for f in lead["flags"] if not f.startswith(("No decision", "Contact email"))]
+        store.put("leads", lead["id"], lead)
+        with LOCK:
+            _, note = drafting.make_draft(store, lead)
+        return {"ok": True, "note": note}
+    if path == "/api/exclude":
+        domain = domain_of(str(b.get("domain", "")))
+        if "." not in domain:
+            raise Problem("Enter a domain.")
+        store.put("exclusions", domain, {"domain": domain, "reason": str(b.get("reason") or "Existing customer")})
+        return {"ok": True}
+    if path == "/api/retrieve":
+        return drafting.retrieve(store, str(b.get("query", "")), segment=b.get("segment") or None,
+                                 stage=b.get("stage") or None, floor=float(b.get("floor", drafting.SCORE_FLOOR)))
+    if path == "/api/queue-cost":
+        return metrics.queue_cost(max(0, int(b.get("held", 0))))
+    if path == "/api/alert":
+        return {"message": mail.alert(sum(d["status"] == "pending" for d in store.all("drafts")))}
+    if path == "/api/clear-demo":
+        for l in store.all("leads"):
+            if l["source"] == "demo_fixture":
+                store.delete("leads", l["id"])
+                store.delete("drafts", l["id"])
+        for c in ("reviews", "corrections"):
+            for r in store.all(c):
+                if r.get("demo"):
+                    store.delete(c, r["id"])
+        store.delete("exclusions", "acmecloud.example")
+        store.put("meta", "seeded", {"done": True})
+        return {"ok": True}
+    raise Problem("Not found.", 404)
+
+
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+
+def allowed_hosts():
+    """Host headers we answer (blocks DNS rebinding). Render sets RENDER_EXTERNAL_HOSTNAME."""
+    extra = [os.getenv("RENDER_EXTERNAL_HOSTNAME", "")] + os.getenv("ALLOWED_HOSTS", "").split(",")
+    return set(LOOPBACK) | {h.strip().lower() for h in extra if h.strip()}
+
+
+def make_server(store, port=8000, host="127.0.0.1", password=None):
+    """password: when set, every request except /healthz needs HTTP Basic auth (any user name)."""
+    import base64
+    import hmac
+    hosts = allowed_hosts()
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def authorised(self):
+            if not password:
+                return True
+            kind, _, value = (self.headers.get("Authorization") or "").partition(" ")
+            try:
+                given = base64.b64decode(value, validate=True).decode().partition(":")[2]
+            except Exception:
+                return False
+            return kind.lower() == "basic" and hmac.compare_digest(given.encode(), password.encode())
+
+        def gate(self):
+            """True if the request may go on; otherwise the refusal is already sent."""
+            if not self.local():
+                self.reply(403, {"error": "unknown host"})
+                return False
+            if not self.authorised():
+                data = b'{"error": "password required"}'
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="Control Tower", charset="UTF-8"')
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return False
+            return True
+
+        def reply(self, status, body, ctype="application/json"):
+            data = body if isinstance(body, bytes) else json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", ctype + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def local(self):  # blocks DNS rebinding: only hosts we serve
+            host = (self.headers.get("Host") or "").lower()
+            host = host[1:host.index("]")] if host.startswith("[") and "]" in host else host.split(":")[0]
+            return host in hosts
+
+        def do_GET(self):
+            path = urllib.parse.urlsplit(self.path).path
+            if path == "/healthz":  # Render's health check: no data, no auth
+                return self.reply(200, {"ok": True})
+            if not self.gate():
+                return
+            if path in PAGES:
+                return self.reply(200, (ROOT / "static/index.html").read_bytes(), "text/html")
+            if path in STATIC:
+                return self.reply(200, (ROOT / "static" / path[1:]).read_bytes(), STATIC[path])
+            if path == "/api/state":
+                return self.reply(200, state(store))
+            if path == "/api/daily-record.csv":
+                return self.reply(200, daily_record(store), "text/csv")
+            self.reply(404, {"error": "not found"})
+
+        def do_POST(self):
+            # JSON-only + same-origin check: other websites cannot trigger actions
+            if not self.gate():
+                return
+            origin = self.headers.get("Origin")
+            if (not (self.headers.get("Content-Type") or "").startswith("application/json")
+                    or (origin and urllib.parse.urlsplit(origin).netloc != self.headers.get("Host"))):
+                return self.reply(403, {"error": "refused"})
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                if length > 200_000:
+                    raise Problem("Too large.", 413)
+                body = json.loads(self.rfile.read(length) or b"{}")
+                self.reply(200, post(store, self.path, body))
+            except Problem as e:
+                self.reply(e.status, {"error": str(e)})
+            except Exception as e:
+                print("error:", repr(e), file=sys.stderr)
+                self.reply(500, {"error": f"Unexpected error ({type(e).__name__}). See the terminal."})
+
+    return ThreadingHTTPServer((host, port), Handler)
+
+
+if __name__ == "__main__":
+    host = os.getenv("HOST", "127.0.0.1").strip()
+    password = os.getenv("APP_PASSWORD", "").strip() or None
+    if host not in LOOPBACK and (not password or len(password) < 12):
+        sys.exit("Refusing to start: HOST is reachable from other machines, so set APP_PASSWORD "
+                 "(12+ characters). Leads, contacts and the approve button must not be public.")
+    store = open_store(os.getenv("TOWER_DB", str(ROOT / "tower.db")))
+    if os.getenv("SEED_DEMO", "1") == "0":
+        store.put("meta", "seeded", {"done": True})  # hosted: start empty, no invented demo rows
+    if not store.get("meta", "seeded"):
+        import seed
+        seed.seed(store)
+        store.put("meta", "seeded", {"done": True})
+    added = drafting.load_public_customers(store, ROOT / "data" / "public_customers.txt")
+    if added:
+        print(f"Exclusions: added {added} existing customers from data/public_customers.txt")
+    port = int(os.getenv("PORT", "8000"))
+    at = os.getenv("DAILY_RUN_AT", "08:00").strip()
+    if re.fullmatch(r"\d{1,2}:\d{2}", at):
+        threading.Thread(target=scheduler, args=(store, at), daemon=True).start()
+        print(f"Daily discovery: weekdays at {at} (local) while this app is open. DAILY_RUN_AT=off to stop.")
+    print(f"Control Tower: http://{host}:{port}   mail mode: {mail.mode()}"
+          f"{'   password required' if password else ''}", flush=True)
+    make_server(store, port, host, password).serve_forever()

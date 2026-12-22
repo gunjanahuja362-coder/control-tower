@@ -1,0 +1,72 @@
+# Existing Sprinto customers with a public case study, one name per line ("name | domain" when known).
+# Source: https://sprinto.com/customers/ (all 8 listing pages), read in a browser on 21 Dec 2026.
+# sprinto.com answers automated fetches with 403, so this list is maintained by hand, not scraped.
+# LIMIT: covers only publicised customers (Sprinto claims 4,000+). Lab mode still mails only TEST_INBOX.
+# Matching is by normalised name against company names and domain stems, so it errs toward excluding.
+Anaconda
+HackerRank
+Nium
+Turtlemint
+Prometeia
+Fresha
+Zipy
+Zeto
+Uncover
+Spendflo
+SiteRocket Labs
+Shellkode
+Scribble Data
+risr
+Ripl
+Recruit CRM
+Position2
+Phyllo
+OmniVista
+Neurosynaptic
+Neopharma
+MoveInSync
+Mesmerise
+MakeForms
+Kin Analytics
+Intellect
+GeoIQ
+DNIF
+CargoAi
+Apty
+Fyle
+Kodif
+HubEngage
+AxsLogic
+Clara
+Equalture
+Fini AI
+CellPoint Digital
+NitroPack
+Giift
+Superbio
+Shipsy
+Atomicwork
+Rocketlane | rocketlane.com
+WebEngage
+Transform9
+eNoah
+OfficeBeacon
+Happay
+The BoxOffice Company
+Fyxer
+JourneyBee
+AltiusHub
+Ferve Tickets
+Kantanna
+PreSkale
+DataPlant
+ZapScale
+Noosa
+NimbleBox
+InfiniteData
+Dassana
+Prescient
+CareStack
+Tangelo
+Bizongo
+Sensiba

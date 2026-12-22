@@ -1,0 +1,65 @@
+"""Hunter.io contact lookup (components map: "Find contacts via Hunter.io API using role hierarchy").
+
+Optional: runs only when HUNTER_API_KEY is set, and only for leads that reached "qualify" or "review"
+(Rubric 2: under 40 is dropped "before burning compute on contact discovery"). It is an official API,
+so the deck's order (API before scraping) is respected. Never guesses an address: only what Hunter
+returns, and only a person whose position is on the Rubric 3 ladder.
+"""
+import json
+import os
+import re
+import urllib.parse
+import urllib.request
+
+API = "https://api.hunter.io/v2/domain-search"
+MIN_CONFIDENCE = 70
+
+
+def _get(url):
+    with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "control-tower"}), timeout=20) as r:
+        return json.load(r)
+
+
+def candidates(data, ladder, early=False):
+    """Hunter's people, ranked by the ladder; under 50 people only the CTO or founder rungs."""
+    out = []
+    for e in (data.get("data") or {}).get("emails") or []:
+        position = e.get("position") or ""
+        rank = next((r for r, p in ladder if re.search(rf"\b(?:{p})\b", position, re.I)), None)
+        if not rank or (early and rank < 3) or not e.get("value"):
+            continue
+        if (e.get("confidence") or 0) < MIN_CONFIDENCE:
+            continue
+        name = " ".join(x for x in (e.get("first_name"), e.get("last_name")) if x) or e["value"].split("@")[0]
+        out.append({"name": name, "title": position, "rank": rank, "email": e["value"],
+                    "url": "hunter.io", "confidence": e.get("confidence")})
+    return sorted(out, key=lambda c: (c["rank"], -(c["confidence"] or 0)))
+
+
+def enrich(lead, ladder, get=_get):
+    """Fill the contact (or its missing email) from Hunter. Returns a short note for telemetry."""
+    key = os.getenv("HUNTER_API_KEY")
+    if not key:
+        return "Hunter.io: no HUNTER_API_KEY, skipped."
+    if lead.get("band") not in ("qualify", "review"):
+        return f"Hunter.io: lead is “{lead.get('band')}”, skipped (saves credits)."
+    contact = lead.get("contact")
+    if contact and contact.get("email"):
+        return "Hunter.io: contact already has a published email, skipped."
+    try:
+        data = get(API + "?" + urllib.parse.urlencode({"domain": lead["domain"], "api_key": key, "limit": 20}))
+    except Exception as e:
+        return f"Hunter.io failed ({type(e).__name__}); contact unchanged."
+    found = candidates(data, ladder, lead.get("early_rule"))
+    if contact:  # keep the person the site named; take Hunter's address only if it is the same person
+        same = next((c for c in found if c["name"].lower() == contact["name"].lower()), None)
+        if not same:
+            return "Hunter.io: no address for the contact named on the site."
+        lead["contact"] = dict(contact, email=same["email"], email_source="hunter.io")
+    elif found:
+        lead["contact"] = dict(found[0], email_source="hunter.io")
+    else:
+        return "Hunter.io: nobody on the ladder."
+    lead["flags"] = [f for f in lead.get("flags", []) if not f.startswith(("No decision", "Contact email"))]
+    lead["flags"].append(f"Email from Hunter.io ({lead['contact']['email']}): verify before any real outreach.")
+    return f"Hunter.io: {lead['contact']['name']} ({lead['contact']['title']})."

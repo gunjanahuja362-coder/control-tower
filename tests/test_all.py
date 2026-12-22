@@ -1,0 +1,564 @@
+"""python3 -m unittest discover -s tests   (no internet or keys needed)"""
+import json
+import os
+import sys
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+for k in ("ANTHROPIC_API_KEY", "GMAIL_REFRESH_TOKEN", "SUPABASE_URL", "HTTPS_PROXY", "RESEND_API_KEY"):
+    os.environ.pop(k, None)
+
+import app  # noqa: E402
+import seed  # noqa: E402
+from core import discovery, drafting, jobs, metrics, scoring, scraper  # noqa: E402
+from core.store import SQLiteStore  # noqa: E402
+
+SITE = {
+    "/robots.txt": "User-agent: *\nDisallow: /team\n",
+    "/": "<nav>Home Pricing Login</nav><h1>Lending software platform for banks and fintech teams on AWS.</h1>"
+         "<a href='/careers'>Careers</a><a href='/about'>About</a><a href='/team'>Team</a>"
+         "<script>var secret='SOC 2 certified'</script>",
+    "/careers": "<p>We raised a Series B and we're hiring a Compliance Manager to lead SOC 2 audit prep.</p>"
+                "<p>Every bank runs a vendor security review before buying from us.</p>",
+    "/about": "<p>We are a team of 120 people building the platform for lenders everywhere.</p>"
+              "<p>Priya Sharma, Head of Compliance</p><a href='mailto:priya@127.0.0.1'>Email</a>",
+    "/team": "<p>Should never be read because robots forbids this page entirely.</p>",
+}
+
+
+# shapes seen on real sites (Dec 2026): many job ads and customer stories, a security page
+BUSY_SITE = {
+    "/robots.txt": "User-agent: *\nAllow: /\n",
+    "/": "<p>Contract software platform for legal teams at growing companies everywhere.</p>"
+         + "".join(f"<a href='/careers/job-{i}'>Job</a><a href='/customers/story-{i}'>Story</a>" for i in range(4))
+         + "<a href='/security'>Security</a>",
+    "/security": "<h2>Compliance Certifications</h2><p>SOC 2 Type II, ISO 27001, GDPR</p>",
+    **{f"/careers/job-{i}": "<p>A role description that is long enough to be kept by the cleaner here.</p>" for i in range(4)},
+    **{f"/customers/story-{i}": "<p>A customer story that is long enough to be kept by the cleaner here.</p>" for i in range(4)},
+}
+
+
+FEED_SITE = {
+    "/robots.txt": "User-agent: *\nAllow: /\n",
+    "/feed": """<?xml version="1.0"?><rss><channel>
+      <item><title>Healthtech Startup Medi Labs Raises $12M In Series A To Fund Expansion</title>
+        <link>/news/medi</link><pubDate>Mon, 21 Dec 2026 09:00:00 +0000</pubDate>
+        <description>The SaaS platform for clinics will hire engineers.</description></item>
+      <item><title>Spendflo Raises $5M In Series A</title><link>/news/spendflo</link></item>
+      <item><title>Tiny Co Bags ₹4 Cr In Seed Round</title><link>/news/tiny</link></item>
+      <item><title>Three former Sequoia investors raise $335M fund</title><link>/news/fund</link></item>
+      <item><title>Quiet Tools Raises $8M Series B</title><link>/news/quiet</link>
+        <description>Workflow software for finance teams.</description></item>
+      <item><title>Snackly Raises $10M Series A</title><link>/news/snack</link>
+        <description>The D2C snack brand will open 40 stores.</description></item>
+      <item><title>Old Co Raises $9M In Series A</title><link>/news/old</link>
+        <pubDate>Wed, 09 Feb 2022 16:02:07 +0530</pubDate></item>
+    </channel></rss>""",
+    "/news/medi": "<p>Medi Labs, which sells software to clinics, raised a Series A led by Acme VC.</p>"
+                  "<a href='https://medilabs.ai/'>Medi Labs</a><a href='https://acmevc.com/'>Acme VC</a>"
+                  "<a href='https://linkedin.com/company/medi'>LinkedIn</a>",
+    "/news/quiet": "<p>Quiet Tools raised a Series B round this week to grow its sales team in Europe.</p>",
+}
+
+
+class Fixture(BaseHTTPRequestHandler):
+    SITE = SITE
+
+    def do_GET(self):
+        body = self.SITE.get(self.path)
+        self.send_response(200 if body else 404)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write((body or "").encode())
+
+    def log_message(self, *a):
+        pass
+
+
+def serve(server):
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+class Tower(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["TOWER_OUTBOX"] = os.path.join(self.tmp.name, "outbox")
+        self.store = SQLiteStore(os.path.join(self.tmp.name, "t.db"))
+        seed.seed(self.store)
+        self.server = serve(app.make_server(self.store, 0))
+        self.base = f"http://127.0.0.1:{self.server.server_port}"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.store.close()
+        self.tmp.cleanup()
+
+    def post(self, path, body, headers=None):
+        req = urllib.request.Request(self.base + path, json.dumps(body).encode(),
+                                     headers or {"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req) as r:
+                return r.status, json.load(r)
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, json.load(e)
+
+    def sent(self):
+        d = os.environ["TOWER_OUTBOX"]
+        return len(os.listdir(d)) if os.path.isdir(d) else 0
+
+    def test_live_scraper_loop(self):
+        site = serve(ThreadingHTTPServer(("127.0.0.1", 0), Fixture))
+        scraper.ALLOW_PRIVATE, scraper.DELAY = True, 0
+        try:
+            lead = scoring.research("127.0.0.1", base=f"http://127.0.0.1:{site.server_port}/")
+        finally:
+            scraper.ALLOW_PRIVATE = False
+            site.shutdown()
+            site.server_close()
+        self.assertEqual(lead["score"], 100)
+        self.assertEqual(lead["band"], "qualify")
+        self.assertEqual(lead["contact"]["email"], "priya@127.0.0.1")
+        self.assertIsNone(lead["certified"])  # text inside <script> is ignored
+        self.assertLessEqual(lead["telemetry"]["extra_fetches"], 4)
+        self.assertFalse(any(u.endswith("/team") for u in lead["telemetry"]["pages"]))
+
+    def test_crawler_reads_security_page_and_one_page_per_section(self):
+        busy = type("Busy", (Fixture,), {"SITE": BUSY_SITE})
+        site = serve(ThreadingHTTPServer(("127.0.0.1", 0), busy))
+        scraper.ALLOW_PRIVATE, scraper.DELAY = True, 0
+        try:
+            lead = scoring.research("127.0.0.1", base=f"http://127.0.0.1:{site.server_port}/")
+        finally:
+            scraper.ALLOW_PRIVATE = False
+            site.shutdown()
+            site.server_close()
+        pages = lead["telemetry"]["pages"]
+        self.assertTrue(any(u.endswith("/security") for u in pages))
+        self.assertLessEqual(sum("/careers/" in u for u in pages), 1)
+        self.assertLessEqual(sum("/customers/" in u for u in pages), 1)
+        self.assertTrue(lead["certified"])  # heading "Compliance Certifications" + the names below it
+        self.assertEqual(lead["band"], "drop")
+
+    def test_real_site_false_positives(self):
+        page = lambda t: {"u": {"text": t, "footer": "", "links": []}}
+        sig = lambda t: scoring.extract(page(t))["signals"]
+        # employee benefits and product examples are not security-sensitive buyers
+        self.assertIsNone(sig("Medical insurance for you and your family.")["sensitive_buyers"])
+        self.assertIsNone(sig("Stop vendor creation and payment approval sitting with one user.")["sensitive_buyers"])
+        self.assertTrue(sig("Trusted by banks and credit unions across Asia.")["sensitive_buyers"])
+        # the word SaaS is not a cloud-native stack; procurement as a department is not buyer pressure
+        self.assertIsNone(sig("Discovered us through a SaaS website.")["cloud_native"])
+        self.assertIsNone(sig("Share reports with finance, procurement, and leadership.")["enterprise_pressure"])
+        self.assertIsNone(sig("Configure SSO and workspace security from one screen.")["enterprise_pressure"])
+        self.assertTrue(sig("Every enterprise customer sends a security questionnaire.")["enterprise_pressure"])
+        self.assertIsNone(sig("Think of us as 'AWS for financial services'.")["cloud_native"])
+        self.assertTrue(sig("Think of us as a bank API.\nWe run on AWS in Mumbai.")["cloud_native"])
+        self.assertIsNone(sig("Integrated APIs with top insurers and HR tools.")["sensitive_buyers"])
+        self.assertIsNone(sig("Get better rates with lower fees than traditional banks.")["sensitive_buyers"])
+        self.assertIsNone(sig("Software Engineer, Infrastructure, Public Sector")["sensitive_buyers"])
+        # a long keyword-stuffed line: the quote still shows the word that earned the points
+        long = "Collections platform | " * 20 + "built for banks and NBFCs | " + "Debt recovery | " * 10
+        self.assertIn("banks", sig(long)["sensitive_buyers"]["quote"])
+
+    def test_certification_wording_seen_on_real_sites(self):
+        page = lambda t: {"u": {"text": t, "footer": "", "links": []}}
+        claim = lambda t, c=None: scoring.certification(page(t), c)
+        self.assertTrue(claim("Acme complies with GDPR, NIST, SOC 2 Type II and ISO/IEC 27001.", "acme")[0])
+        self.assertTrue(claim("Certified across four compliance standards\nSOC 2, ISO 27001, GDPR, and HIPAA.")[0])
+        self.assertTrue(claim("We're SOC 2 certified so your team can trust us.")[0])
+        self.assertTrue(claim("ISO/IEC 27001:2013, SOC 2 Type 2, and GDPR certified")[0])  # list, then claim
+        self.assertIsNone(claim("Our software helps you get SOC 2 and ISO 27001 certified fast.")[0])
+        self.assertIsNone(claim("Ensure your team complies with SOC 2 controls.")[0])
+        found, badge = claim("Contract software for legal teams everywhere.\nSOC 2 Type II\nISO 27001")
+        self.assertIsNone(found)  # a bare badge is not proof either way: flagged for a human
+        self.assertEqual(badge["quote"], "SOC 2 Type II")
+        self.assertIsNone(scoring.extract(page("Built for legal.\nSOC 2 Type II"))["signals"]["cert_gap"])
+        linked = lambda href: scoring.certification({"https://acme.com/": {"text": "Hello.", "footer": "", "links": [href]}})[1]
+        self.assertTrue(linked("https://trust.acme.com/"))  # a trust centre withholds the gap points too
+        self.assertTrue(linked("https://acme.trust.site/"))
+        self.assertIsNone(linked("https://www.trustpilot.com/review/acme.com"))
+
+    def test_contacts_and_headcount_seen_on_real_sites(self):
+        text, _, _ = scraper.clean("<div>Asha Menon</div><div>CTO and Co-Founder</div>"
+                                   "<div>Our Team</div><div>Co-Founder &amp; CEO</div>"
+                                   "<p>Ravi Kumar, Co-Founder &amp; CTO, Othercorp</p>")
+        found = scoring.find_contacts({"u": {"text": text}}, "acme")
+        self.assertEqual([(c["name"], c["rank"]) for c in found], [("Asha Menon", 3)])  # no testimonial, no "Our Team"
+        both = scoring.find_contacts({"u": {"text": "Siva Raman\nCo-Founder & CTO"}})
+        self.assertEqual(both[0]["rank"], 3)  # ranked as CTO, its best title
+        names = lambda t: [c["name"] for c in scoring.find_contacts({"u": {"text": t}}, "acme")]
+        # a customer testimonial: quote, then name and title
+        self.assertEqual(names('"Signatures now take minutes, not days."\nFelix Moreno\nCo Founder'), [])
+        # markup glued the name to the title; an advisor from another company is still rejected
+        self.assertEqual(names("Rohan TandonCo-Founder & CEO\nGaurav ShahFounder, Othercorp"), ["Rohan Tandon"])
+        # "of Othercorp" is the company, not part of the title
+        self.assertEqual(names("Ep 7 | Mira Joshi, Co-Founder & CEO of Othercorp"), [])
+        self.assertEqual(names("Ep 7 | Mira Joshi, Co-Founder & CEO of Acme"), ["Mira Joshi"])
+        cpto = scoring.find_contacts({"u": {"text": "Anil Rao\nCo-Founder & CPTO"}})
+        self.assertEqual(cpto[0]["rank"], 3)  # Chief Product & Technology Officer sits with the CTO
+        hc = lambda t: scoring.headcount_of({"u": {"text": t}}, "acme")
+        self.assertIsNone(hc("Today Deel has 1,000+ employees using the product."))
+        self.assertIsNone(hc("Whether you're moving 100 people or 100,000+, we help."))
+        self.assertEqual(hc("We are a team of 1,200 people."), 1200)
+        _, footer, _ = scraper.clean("<footer><style>.a{color:red}</style>SOC 2 Type II certified</footer>")
+        self.assertEqual(footer, "SOC 2 Type II certified")
+
+    def test_funding_headlines(self):
+        ev = discovery.funding_event
+        e = ev("Lymph Labs Raises ₹38 Cr From upGrad To Build AI Platform For Doctors")
+        self.assertEqual((e["company"], e["amount"]), ("Lymph Labs", "₹38 Cr"))
+        e = ev("Healthtech Startup Medi Labs Raises $12M In Series A To Fund Expansion")
+        self.assertEqual((e["company"], e["stage"]), ("Medi Labs", "Series A"))  # "to fund" is not a VC fund
+        self.assertEqual(ev("Tiny Co Bags ₹4 Cr In Seed Round")["stage"], "Seed")
+        self.assertIsNone(ev("Three former Sequoia investors raise $335M to make 20 bets"))
+        self.assertIsNone(ev("Blume-Backed Flash AI To Shut Down After Failing To Raise Fresh Capital"))
+        self.assertIsNone(ev("Purplle's FY26 Loss Widens 40% To ₹97 Cr"))
+        self.assertEqual(ev("Blume-Backed Zeta Raises $3M")["company"], "Zeta")
+        # investment firms raising funds, as seen in the live feeds
+        self.assertIsNone(ev("T. Rowe Price raises $880M for late-stage startups"))
+        self.assertIsNone(ev("Africa’s LoftyInc Capital closes $60M fund to back early-stage startups"))
+        # names as the live headlines write them
+        for title, name in (("DeepSeek reportedly raises $15B days after US restrictions", "DeepSeek"),
+                            ("Viral AI startup Instinct has raised $350M at a $2.5B valuation", "Instinct"),
+                            ("Y Combinator-Backed Fintech Karbon Card Raises $15 Mn", "Karbon Card"),
+                            ("Pet care brand Nootie raises Rs 11.3 Cr led by Kairon Capital", "Nootie"),
+                            ("[Update] Exclusive: Increff Bags $12 Mn Led By Premji Invest", "Increff"),
+                            ("AI Labs Raises $3M", "AI Labs")):
+            self.assertEqual(ev(title)["company"], name, title)
+        self.assertEqual(ev("Dynolt raises $5M in pre-Series A led by Transition VC")["stage"], "Seed")
+        self.assertEqual(ev("Oben Raises INR 40 Cr In Series A", "It raised a seed round in 2023.")["stage"], "Series A")
+        self.assertEqual(ev("Oben Raises INR 40 Cr", "The Series A follows its pre-Series A in 2024.")["stage"], "Series A")
+        self.assertEqual([ev(t)["usd_m"] for t in ("Acme raises $15B", "Acme raises Rs 65 Cr", "Acme raises $17 million")],
+                         [15000, 7.8, 17])
+        links = ["https://inc42.com/x", "https://upgrad.com/", "https://www.lymphlabs.ai/about"]
+        self.assertEqual(discovery.company_domain("Lymph Labs", links, "inc42.com"), "lymphlabs.ai")
+        self.assertIsNone(discovery.company_domain("Lymph Labs", links[:2], "inc42.com"))  # never guessed
+
+    def test_domain_probe_needs_name_and_news_overlap(self):
+        homes = {"absolute.com": "Absolute Software secures endpoints for IT teams and keeps laptops compliant.",
+                 "meridian.ai": "Meridian is the agentic spreadsheet for finance teams that model every day.",
+                 "sugar.fit": "Sugar.fit helps people reverse diabetes with coaching and continuous monitoring."}
+
+        class FakeSite:
+            def __init__(self, domain):
+                self.base = domain
+
+            def load_robots(self):
+                pass
+
+            def read(self, base):
+                if base not in homes:
+                    raise scraper.ScrapeError("dns_failed")
+                return {"text": homes[base], "footer": "", "links": []}
+
+        real, discovery.Site = discovery.Site, FakeSite
+        try:
+            probe = discovery.probe_domain
+            # same name, different business: rejected
+            self.assertIsNone(probe("Absolute", "Agritech Startup Absolute Raises $100 Mn To Help Farmers Grow Crops")[0])
+            self.assertEqual(probe("Meridian", "Meridian raises $17 million to remake the agentic spreadsheet")[0], "meridian.ai")
+            self.assertEqual(probe("Sugar.fit", "Sugar.fit raises $17M", "diabetes reversal startup")[0], "sugar.fit")
+            self.assertIsNone(probe("Nowhere Co", "Nowhere Co raises $5M for spreadsheets")[0])
+        finally:
+            discovery.Site = real
+        self.assertIsNone(discovery.funding_event("How 2 UC Berkeley dropouts raised $28M for robots"))
+        self.assertEqual(discovery.funding_event("Hyderabad-based Trefoil Packaging raises Rs 300 Cr")["company"], "Trefoil Packaging")
+
+    def test_public_customers_excluded_by_name(self):
+        path = os.path.join(self.tmp.name, "c.txt")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("# comment\nSpendflo\nScribble Data\nRocketlane | rocketlane.com\n")
+        self.assertEqual(drafting.load_public_customers(self.store, path), 3)
+        self.assertEqual(drafting.load_public_customers(self.store, path), 0)  # idempotent
+        for domain, name in (("spendflo.com", None), ("scribbledata.io", None), ("app.rocketlane.com", None),
+                             (None, "Scribble Data Inc")):
+            self.assertTrue(drafting.is_excluded(self.store, domain, name), (domain, name))
+        self.assertIsNone(drafting.is_excluded(self.store, "quiettools.com", "Quiet Tools"))
+        lead = dict(self.store.get("leads", "finedge.example"), company="Spendflo")
+        self.assertTrue(any("EXCLUDED" in v for v in drafting.check_rules(self.store, lead, "Hi", "Hello")))
+
+    def test_discovery_from_a_feed(self):
+        drafting.load_public_customers(self.store, os.path.join(os.path.dirname(app.__file__), "data", "public_customers.txt"))
+        news = serve(ThreadingHTTPServer(("127.0.0.1", 0), type("News", (Fixture,), {"SITE": FEED_SITE})))
+        scraper.ALLOW_PRIVATE, scraper.DELAY = True, 0
+        try:
+            found = discovery.discover(self.store, [f"http://127.0.0.1:{news.server_port}/feed"], max_probes=0,
+                                       log=lambda *a: None)  # no probing: it would reach the internet
+        finally:
+            scraper.ALLOW_PRIVATE = False
+            news.shutdown()
+            news.server_close()
+        got = {r["company"]: (r["status"], r["domain"]) for r in found}
+        self.assertEqual(got, {"Medi Labs": ("shortlisted", "medilabs.ai"), "Spendflo": ("rejected", None),
+                               "Tiny Co": ("rejected", None), "Quiet Tools": ("needs_website", None),
+                               "Old Co": ("rejected", None), "Snackly": ("rejected", None)})
+        why = {r["company"]: r["note"] for r in found}
+        self.assertIn("customer", why["Spendflo"])
+        self.assertIn("Seed", why["Tiny Co"])
+        self.assertIn("18 months", why["Old Co"])  # Feb 2022
+        self.assertIn("Not B2B software", why["Snackly"])
+        self.assertEqual([r["company"] for r in discovery.shortlist(self.store)], ["Medi Labs"])
+        medi = self.store.get("discovered", "medi")
+        lead = {"breakdown": scoring.score({})[1], "band": "drop", "stage": None, "certified": None,
+                "b2b_saas": {"quote": "x", "url": "u"}, "contact": None}
+        discovery.apply_news(lead, medi)
+        self.assertEqual((lead["stage"], lead["score"]), ("Series A", 15))  # growth quoted from the headline
+        self.assertEqual([r["evidence"]["url"] for r in lead["breakdown"] if r["key"] == "growth"], [medi["url"]])
+
+    def test_rubric1_reasons(self):
+        ev = lambda title, desc="": dict(discovery.funding_event(title, desc), headline=title, description=desc)
+        passes = lambda e, age=10: discovery.rubric1(e, age, None)
+        self.assertTrue(passes(ev("Karta raises $50M Series B to help rich foreigners use American credit", "fintech"))[0])
+        self.assertTrue(passes(ev("Savitar raises $45M for its AI operating system for energy utilities"))[0])
+        self.assertIn("round not named", passes(ev("Savitar raises $45M for its AI operating system"))[1])
+        self.assertFalse(passes(ev("Kara raises $8.2M to cool AI chips with lab-grown diamonds"))[0])
+        self.assertFalse(passes(ev("Cleaning robot maker LionsBot raises $84.4M"))[0])
+        self.assertFalse(passes(ev("Acme raises $40M Series A", "enterprise software"), age=600)[0])
+        self.assertIn("later than Series C", passes(ev("Acme raises $90M Series D", "SaaS"))[1])
+        self.assertIn("likely seed", passes(ev("Acme raises $1.5M", "SaaS"))[1])
+        self.assertIn("customer", discovery.rubric1(ev("Acme raises $9M Series A", "SaaS"), 1, {"name": "Acme"})[1])
+
+    def test_job_board_evidence(self):
+        links = ["/careers", "https://boards.greenhouse.io/acmehq/jobs/123", "https://jobs.lever.co/other"]
+        self.assertEqual(jobs.board_of(links, "https://acme.com/")[0],
+                         "https://boards-api.greenhouse.io/v1/boards/acmehq/jobs?content=true")
+        self.assertEqual(jobs.board_of(["https://jobs.lever.co/acme/abc"])[0], "https://api.lever.co/v0/postings/acme?mode=json")
+        self.assertIsNone(jobs.board_of(["https://acme.com/careers"]))
+        gh = {"jobs": [{"title": "GRC Manager", "absolute_url": "https://boards.greenhouse.io/acmehq/jobs/1",
+                        "content": "&lt;p&gt;Own our first SOC 2 audit and answer security questionnaires from enterprise customers.&lt;/p&gt;"},
+                       {"title": "Enterprise Account Executive", "absolute_url": "https://boards.greenhouse.io/acmehq/jobs/2", "content": ""}]
+               + [{"title": f"Engineer {i}", "absolute_url": f"u{i}", "content": ""} for i in range(4)]}
+        roles = jobs.parse(gh)
+        self.assertEqual(len(roles), 6)
+        sig = jobs.signals(roles, "https://boards.greenhouse.io/acmehq")
+        self.assertEqual(sig["compliance_intent"]["quote"], "Open role: GRC Manager")
+        self.assertIn("Enterprise Account Executive", sig["enterprise_pressure"]["quote"])
+        self.assertIn("6 open roles", sig["growth"]["quote"])
+        # the job text runs through the same Rubric 2 patterns
+        facts = scoring.extract(jobs.as_pages(roles))
+        self.assertIn("security questionnaires", facts["signals"]["enterprise_pressure"]["quote"])
+        lever = jobs.parse([{"text": "Security Engineer", "hostedUrl": "https://jobs.lever.co/acme/x",
+                             "descriptionPlain": "We are SOC 2 Type II certified and growing."}])
+        self.assertTrue(scoring.certification(jobs.as_pages(lever))[0])  # a claim in a job post still drops them
+        self.assertEqual(jobs.signals(lever, "b")["compliance_intent"]["quote"], "Open role: Security Engineer")
+
+    def test_live_run_fixes_crux_and_savitar(self):
+        team = {"https://crux.com/about": {"text": "Emily Verlinde\nChief Compliance Officer\nJames Wright\nHead of Commercial\n"
+                                                    "Alfred Johnson\nCo-founder & CEO", "footer": "", "links": []}}
+        # someone already employed is not compliance intent...
+        self.assertIsNone(scoring.extract(team)["signals"]["compliance_intent"])
+        # ...but the same title on a careers page is an open role
+        self.assertTrue(scoring.extract({"https://x.com/careers": team["https://crux.com/about"]})["signals"]["compliance_intent"])
+        # Rubric 3: the Chief Compliance Officer comes before the CEO
+        self.assertEqual(scoring.pick_contact(scoring.find_contacts(team, "crux"), None)[0]["name"], "Emily Verlinde")
+        self.assertEqual(drafting.name_key("Savitar Enterprises"), drafting.name_key("Savitar"))  # one story, two feeds
+
+    def test_research_reads_the_linked_job_board(self):
+        real = jobs.read_board
+        calls = []
+        jobs.read_board = lambda url: calls.append(url) or [
+            {"title": "Compliance Analyst", "url": "https://jobs.lever.co/busy/1", "text": "Help us prepare for SOC 2."}]
+        site = {"/robots.txt": "User-agent: *\nAllow: /\n",
+                "/": "<p>Workflow software platform for finance teams at growing companies everywhere.</p>"
+                     "<a href='https://jobs.lever.co/busy'>All open roles</a>"}
+        srv = serve(ThreadingHTTPServer(("127.0.0.1", 0), type("Busy", (Fixture,), {"SITE": site})))
+        scraper.ALLOW_PRIVATE, scraper.DELAY = True, 0
+        try:
+            lead = scoring.research("127.0.0.1", f"http://127.0.0.1:{srv.server_port}/", known={"growth"})
+        finally:
+            scraper.ALLOW_PRIVATE = False
+            jobs.read_board = real
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(calls, ["https://api.lever.co/v0/postings/busy?mode=json"])
+        self.assertLessEqual(lead["telemetry"]["extra_fetches"], scraper.MAX_EXTRA)  # the board counts against the cap
+        intent = next(r for r in lead["breakdown"] if r["key"] == "compliance_intent")
+        self.assertEqual(intent["points"], 25)
+        self.assertEqual(lead["jobs"]["roles"], 1)
+
+    def test_private_addresses_and_linkedin_refused(self):
+        for url in ("http://127.0.0.1/", "http://169.254.169.254/", "https://www.linkedin.com/"):
+            with self.assertRaises(scraper.ScrapeError):
+                scraper.fetch(url)
+
+    def test_certification_claim_versus_mention(self):
+        page = lambda t: {"u": {"text": t, "footer": "", "links": []}}
+        self.assertTrue(scoring.certification(page("Acme is SOC 2 Type II certified."))[0])
+        self.assertIsNone(scoring.certification(page("We are preparing for our SOC 2 audit."))[0])
+
+    def test_approval_needs_confirmation_and_sends_once(self):
+        d = {"id": "finedge.example", "action": "approve"}
+        self.assertEqual(self.post("/api/decide", d)[0], 400)
+        self.assertEqual(self.sent(), 0)
+        self.assertEqual(self.post("/api/decide", dict(d, confirm=True))[0], 200)
+        self.assertEqual(self.post("/api/decide", dict(d, confirm=True))[0], 409)
+        self.assertEqual(self.sent(), 1)
+
+    def test_edit_stores_one_three_part_record(self):
+        draft = self.store.get("drafts", "finedge.example")
+        body = draft["body"].replace("Would a 15-minute look be useful?", "Worth a look before the auditor call?")
+        base = {"id": draft["id"], "action": "edit", "body": body, "confirm": True}
+        self.assertEqual(self.post("/api/decide", base)[0], 400)  # no why
+        before = len(self.store.all("corrections"))
+        self.assertEqual(self.post("/api/decide", dict(base, why="sharper CTA", tags=["cta"]))[0], 200)
+        record = [c for c in self.store.all("corrections") if c["why"] == "sharper CTA"][0]
+        self.assertTrue(record["draft"] and record["final"] and record["situation"]["stage"] == "Series B")
+        self.assertEqual(len(self.store.all("corrections")), before + 1)
+
+    def test_excluded_and_invented_claims_blocked(self):
+        self.post("/api/exclude", {"domain": "www.finedge.example"})
+        r = self.post("/api/decide", {"id": "finedge.example", "action": "approve", "confirm": True})
+        self.assertEqual(r[0], 422)
+        lead = self.store.get("leads", "ledgerloop.example")
+        self.assertTrue(drafting.check_rules(self.store, lead, "Hi", "We cut audit time by 70%. [Name]"))
+        self.assertEqual(self.sent(), 0)
+
+    def test_cross_site_post_refused(self):
+        r = self.post("/api/exclude", {"domain": "x.com"}, {"Content-Type": "text/plain"})
+        self.assertEqual(r[0], 403)
+        r = self.post("/api/exclude", {"domain": "x.com"},
+                      {"Content-Type": "application/json", "Origin": "https://evil.example"})
+        self.assertEqual(r[0], 403)
+
+    def test_clearing_demo_data_and_title_matching(self):
+        self.post("/api/decide", {"id": "finedge.example", "action": "approve", "confirm": True})
+        self.store.put("reviews", "live", {"id": "live", "lead_id": "real.com", "decision": "approved",
+                       "score": 0, "segment": "x", "role": "y", "at": "2026-01-01T00:00:00+00:00"})
+        self.post("/api/clear-demo", {})
+        self.assertEqual([r["id"] for r in self.store.all("reviews")], ["live"])
+        self.assertEqual(self.store.all("leads"), [])
+        self.assertEqual(scoring.find_contacts({"u": {"text": "Jane Doe, Director of Marketing"}}), [])
+
+    def test_retrieval_floor(self):
+        self.assertEqual(drafting.retrieve(self.store, "audit-prep hiring", floor=0.99)["results"], [])
+        self.assertTrue(drafting.retrieve(self.store, "audit-prep hiring signal", segment="Fintech",
+                                          stage="Series B")["results"])
+
+    def test_store_closes_and_env_file_with_bom(self):
+        # Windows: an open SQLite file cannot be deleted; Notepad may write a BOM into .env
+        path = os.path.join(self.tmp.name, "x.db")
+        s = SQLiteStore(path)
+        s.put("meta", "k", {"v": 1})
+        s.close()
+        os.remove(path)
+        env = os.path.join(self.tmp.name, ".env")
+        with open(env, "w", encoding="utf-8-sig") as f:
+            f.write("TOWER_BOM_CHECK=yes\n")
+        os.environ.pop("TOWER_BOM_CHECK", None)
+        app.load_env(app.pathlib.Path(env))
+        self.assertEqual(os.environ.pop("TOWER_BOM_CHECK", None), "yes")
+
+    def test_high_severity_found_automatically(self):
+        lead = {"id": "acme.example", "domain": "acme.example", "company": "Acme", "stage": "Series B",
+                "contact": {"name": "Jane Doe", "title": "CTO"}}
+        clean = drafting.severity(lead, "Compliance at Acme", "Hi Jane,\n\nAcme's Series B news caught my eye.")
+        self.assertEqual(clean, [])
+        bad = drafting.severity(lead, "Compliance", "Hi John,\n\nCongrats on the Series C, Globex team.", ["Globex"])
+        self.assertEqual(len(bad), 4)  # company never named, other company, wrong stage, wrong first name
+        # the decision records it as high severity without the reviewer ticking the box
+        draft = self.store.get("drafts", "finedge.example")
+        lead = self.store.get("leads", "finedge.example")
+        self.store.put("drafts", draft["id"], dict(draft, body=draft["body"] + "\nCongrats on the Series D."))
+        r = self.post("/api/decide", {"id": draft["id"], "action": "reject", "why": "wrong stage"})
+        self.assertEqual(r[0], 200)
+        review = [x for x in self.store.all("reviews") if x["lead_id"] == lead["id"]][0]
+        self.assertTrue(review["severe"] and review["severe_auto"])
+
+    def test_review_mode_shape_and_sampling(self):
+        self.assertEqual(metrics.review_mode([], "Fintech", "CTO", "x")["mode"], "full")
+        weeks = ["2026-11-30", "2026-12-07"]
+        rows = [{"decision": "approved", "score": 0, "segment": "S", "role": "CTO", "at": f"{w}T10:00:00+00:00"}
+                for w in weeks for _ in range(5)]
+        ids = [f"lead{i}.example" for i in range(200)]
+        modes = [metrics.review_mode(rows, "S", "CTO", i)["mode"] for i in ids]
+        self.assertEqual(metrics.review_mode(rows, "S", "CTO", ids[0])["state"], "Strategic Automation")
+        self.assertTrue(20 <= modes.count("full") <= 60)  # about 20% sampled, forever
+        self.assertEqual(modes, [metrics.review_mode(rows, "S", "CTO", i)["mode"] for i in ids])  # stable
+        tripped = rows + [dict(rows[0], severe=True, at="2026-12-08T10:00:00+00:00")]
+        self.assertEqual(metrics.review_mode(tripped, "S", "CTO", ids[1]),
+                         {"state": "Dynamic Tripwire", "mode": "full",
+                          "why": "Dynamic Tripwire: every draft gets a full review."})
+
+    def test_weekday_schedule(self):
+        dt = app.datetime.datetime
+        self.assertEqual(app.next_run(dt(2026, 12, 21, 7, 0)), dt(2026, 12, 21, 8, 0))   # Monday, before 8
+        self.assertEqual(app.next_run(dt(2026, 12, 21, 8, 0)), dt(2026, 12, 22, 8, 0))   # at 8: next day
+        self.assertEqual(app.next_run(dt(2026, 12, 25, 9, 0)), dt(2026, 12, 28, 8, 0))   # Friday -> Monday
+
+    def test_hunter_only_with_key_and_on_ladder(self):
+        from core import hunter
+        lead = {"domain": "acme.example", "band": "review", "contact": None, "flags": ["No decision-maker found"]}
+        data = {"data": {"emails": [
+            {"value": "pat@acme.example", "first_name": "Pat", "last_name": "Lee", "position": "Sales Manager", "confidence": 99},
+            {"value": "sam@acme.example", "first_name": "Sam", "last_name": "Roy", "position": "CTO", "confidence": 90},
+            {"value": "kim@acme.example", "first_name": "Kim", "last_name": "Ng", "position": "Head of Security", "confidence": 40}]}}
+        os.environ.pop("HUNTER_API_KEY", None)
+        self.assertIn("skipped", hunter.enrich(dict(lead), scoring.LADDER, get=lambda u: data))
+        os.environ["HUNTER_API_KEY"] = "test"
+        try:
+            self.assertIn("skipped", hunter.enrich(dict(lead, band="drop"), scoring.LADDER, get=lambda u: data))
+            hunter.enrich(lead, scoring.LADDER, get=lambda u: data)
+            # Sales Manager is off the ladder; Head of Security is below the confidence floor
+            self.assertEqual((lead["contact"]["email"], lead["contact"]["email_source"]), ("sam@acme.example", "hunter.io"))
+            self.assertFalse(any(f.startswith("No decision") for f in lead["flags"]))
+        finally:
+            os.environ.pop("HUNTER_API_KEY", None)
+
+    def test_daily_record_csv(self):
+        lead = dict(self.store.get("leads", "finedge.example"), source="live_scrape", band="review",
+                    company="=HYPERLINK(\"x\")")
+        self.store.put("leads", lead["id"], lead)
+        with urllib.request.urlopen(self.base + "/api/daily-record.csv") as r:
+            text = r.read().decode("utf-8-sig")
+        self.assertTrue(text.startswith("company,domain,funding,score,band,contact"))
+        self.assertIn("'=HYPERLINK", text)  # a formula from scraped text is neutralised
+        self.assertNotIn("ledgerloop", text)  # demo rows are not part of the daily record
+
+    def test_hosted_mode_needs_password(self):
+        import base64
+        srv = serve(app.make_server(self.store, 0, password="correct horse battery"))
+        base = f"http://127.0.0.1:{srv.server_port}"
+
+        def get(path, pw=None, host=None):
+            h = {"Authorization": "Basic " + base64.b64encode(f"x:{pw}".encode()).decode()} if pw else {}
+            if host:
+                h["Host"] = host
+            try:
+                with urllib.request.urlopen(urllib.request.Request(base + path, headers=h)) as r:
+                    return r.status
+            except urllib.error.HTTPError as e:
+                e.close()
+                return e.code
+        try:
+            self.assertEqual(get("/healthz"), 200)
+            self.assertEqual(get("/api/state"), 401)
+            self.assertEqual(get("/api/state", "wrong"), 401)
+            self.assertEqual(get("/api/state", "correct horse battery"), 200)
+            self.assertEqual(get("/api/state", "correct horse battery", host="evil.example"), 403)
+            req = urllib.request.Request(base + "/api/exclude", b'{"domain": "x.com"}',
+                                         {"Content-Type": "application/json"})
+            with self.assertRaises(urllib.error.HTTPError) as cm:
+                urllib.request.urlopen(req)
+            cm.exception.close()
+            self.assertEqual(cm.exception.code, 401)  # no password, no action
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_metrics_maths(self):
+        rows = [{"decision": "approved", "score": 0}, {"decision": "rejected", "score": 100}]
+        self.assertIsNone(metrics.summarise(rows, 5)["score"])
+        self.assertEqual(metrics.summarise(rows, 2)["score"], 50)
+        self.assertEqual(metrics.queue_cost(100)["lakh"], 6.4)
+
+
+if __name__ == "__main__":
+    unittest.main()

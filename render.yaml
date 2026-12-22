@@ -1,0 +1,27 @@
+# Render Blueprint: New > Blueprint, pick this repository. Free plan: the SQLite database
+# resets on every deploy or restart, and the service sleeps after 15 idle minutes.
+services:
+  - type: web
+    name: control-tower
+    runtime: python
+    plan: free
+    buildCommand: echo "Python standard library only, nothing to install"
+    startCommand: python app.py
+    healthCheckPath: /healthz
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: APP_PASSWORD          # you type it in the Render dashboard (12+ characters)
+        sync: false
+      - key: ANTHROPIC_API_KEY     # optional: AI drafts
+        sync: false
+      - key: HUNTER_API_KEY        # optional: contact emails
+        sync: false
+      - key: SEED_DEMO
+        value: "0"                 # start empty: no invented demo rows on a hosted copy
+      - key: TZ
+        value: Asia/Kolkata        # the 8 AM weekday run is 8 AM India time
+      - key: DAILY_RUN_AT
+        value: "08:00"
+      - key: PYTHONUNBUFFERED
+        value: "1"
