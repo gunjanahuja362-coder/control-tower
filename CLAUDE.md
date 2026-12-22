@@ -196,7 +196,13 @@ Source: Session 2 deck, slide "The Evidence Map - Sprinto", and the components m
 - Demo state 22 Dec ~23:05 IST: discovery 121 stories, 29 researched, 3 ICP-fit (Conduct 55, Maple 65,
   Solid 40). Conduct contact added by hand: JP Haas, Co-Founder (source conduct.ai/about, no email).
   All 3 drafts clean (figures traced to evidence), approved and sent via Gmail to TEST_INBOX; 3 agent
-  threads open. Next: reply from info@dayoneconsulting.in to watch the agent answer / book.
+  threads open.
+- Full agent loop VERIFIED on Render (22 Dec 23:16-23:18 IST), with replies typed by hand from the owner's
+  Gmail into the Maple thread (owner's choice; core/runner.py now counts such replies, SELF_REPLIES=off
+  turns it off). "Can we talk Thursday afternoon?" read as counter_proposes (second reader said
+  interested: a disagreement on the graph); the agent checked Calendar and offered 3 slots in the same
+  thread in 31 s. "Thursday 24 Dec at 3:00 PM IST works" read as confirms_time: Calendar event booked
+  with a Meet link and invite to TEST_INBOX, confirmation email sent, local CRM record written.
 
 ## Deck gaps closed (21 Dec 2026, from the Session 2 and 3 decks; Session 1 PDF could not be rendered)
 - Trigger (components map, "daily cron 8 AM weekdays"): app.py `scheduler` runs the pipeline every
