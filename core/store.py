@@ -91,7 +91,58 @@ class SupabaseStore:
         self._call("DELETE", f"?collection={self._eq(collection)}&id={self._eq(id)}")
 
 
+class NeonStore:
+    """Neon Postgres over its serverless HTTP SQL endpoint (no driver needed: standard library only).
+    DATABASE_URL is the connection string from the Neon console; it never leaves the server."""
+
+    def __init__(self, url):
+        self.url = url.strip()
+        host = urllib.parse.urlsplit(self.url).hostname
+        self.endpoint = f"https://{host}/sql"
+        self.cache, self.lock = {}, threading.Lock()
+        self._sql("create table if not exists records(collection text, id text, data jsonb, "
+                  "primary key(collection, id))")
+
+    def _sql(self, query, params=()):
+        req = urllib.request.Request(self.endpoint, method="POST",
+                                     data=json.dumps({"query": query, "params": list(params)}).encode(),
+                                     headers={"Neon-Connection-String": self.url, "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as res:
+            return json.load(res).get("rows", [])
+
+    # One app process owns the database, so reads come from an in-memory copy filled once per
+    # collection and kept in step on every write (the pages read many collections per request).
+    def _load(self, collection):
+        with self.lock:
+            if collection not in self.cache:
+                rows = self._sql("select id, data from records where collection = $1", (collection,))
+                self.cache[collection] = {r["id"]: _doc(r["data"]) for r in rows}
+            return self.cache[collection]
+
+    def put(self, collection, id, data):
+        self._sql("insert into records values($1, $2, $3::jsonb) on conflict (collection, id) "
+                  "do update set data = excluded.data", (collection, id, json.dumps(data)))
+        self._load(collection)[id] = json.loads(json.dumps(data))
+
+    def get(self, collection, id):
+        v = self._load(collection).get(id)
+        return json.loads(json.dumps(v)) if v is not None else None
+
+    def all(self, collection):
+        return [json.loads(json.dumps(v)) for v in self._load(collection).values()]
+
+    def delete(self, collection, id):
+        self._sql("delete from records where collection = $1 and id = $2", (collection, id))
+        self._load(collection).pop(id, None)
+
+
+def _doc(v):
+    return json.loads(v) if isinstance(v, str) else v
+
+
 def open_store(path=None):
+    if os.getenv("DATABASE_URL", "").startswith(("postgres://", "postgresql://")):
+        return NeonStore(os.environ["DATABASE_URL"])
     if os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_KEY"):
         return SupabaseStore(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
     return SQLiteStore(path or os.getenv("TOWER_DB", "tower.db"))

@@ -224,6 +224,33 @@ class Tower(unittest.TestCase):
         c = self.store.get("leads", lead["id"])["contact"]
         self.assertEqual((c["email"], c["url"]), (None, "https://shiptrack.example/about"))
 
+    def test_neon_store_round_trip(self):
+        from core import store as st
+        rows = {}
+        def fake_sql(self, q, p=()):
+            if q.startswith("insert"):
+                rows[(p[0], p[1])] = p[2]
+            elif q.startswith("select"):
+                return [{"id": i, "data": d} for (c, i), d in rows.items() if c == p[0]]
+            elif q.startswith("delete"):
+                rows.pop((p[0], p[1]), None)
+            return []
+        old = st.NeonStore._sql
+        st.NeonStore._sql = fake_sql
+        try:
+            os.environ["DATABASE_URL"] = "postgresql://u:p@ep-x.neon.tech/db?sslmode=require"
+            n = st.open_store()
+            self.assertIsInstance(n, st.NeonStore)
+            n.put("leads", "a", {"x": 1})
+            got = n.get("leads", "a"); got["x"] = 2                        # callers get copies
+            self.assertEqual(n.get("leads", "a"), {"x": 1})
+            self.assertEqual(st.NeonStore("postgresql://u:p@ep-x.neon.tech/db").all("leads"), [{"x": 1}])
+            n.delete("leads", "a")
+            self.assertEqual((n.all("leads"), rows), ([], {}))
+        finally:
+            st.NeonStore._sql = old
+            os.environ.pop("DATABASE_URL", None)
+
     def test_live_scraper_loop(self):
         site = serve(ThreadingHTTPServer(("127.0.0.1", 0), Fixture))
         scraper.ALLOW_PRIVATE, scraper.DELAY = True, 0
