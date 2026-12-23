@@ -124,6 +124,19 @@ NOISE_HOSTS = re.compile(r"(linkedin|twitter|x\.com|facebook|instagram|youtube|g
                          r"crunchbase|tracxn|medium|substack|wordpress|t\.co|bit\.ly)", re.I)
 
 
+# Older pages of the same feeds, read only when new stories cannot fill the shortlist (funding up to 18
+# months old is in the ICP). Pages 2-5 are in DEFAULT_FEEDS. Yield measured 23 Dec 2026, best first.
+ARCHIVE = ["https://siliconangle.com/feed/?paged={n}", "https://techcrunch.com/category/startups/feed/?paged={n}",
+           "https://techcrunch.com/category/enterprise/feed/?paged={n}",
+           "https://techcrunch.com/category/security/feed/?paged={n}", "https://entrackr.com/rss?page={n}",
+           "https://www.eu-startups.com/category/fundin/feed/?paged={n}"]
+ARCHIVE_FROM = 6
+
+
+def archive_feeds(page):
+    return [] if os.getenv("FUNDING_FEEDS") else [u.format(n=page) for u in ARCHIVE]
+
+
 def feeds():
     env = os.getenv("FUNDING_FEEDS", "")
     return [f.strip() for f in env.split(",") if f.strip()] or DEFAULT_FEEDS

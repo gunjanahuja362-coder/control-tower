@@ -39,18 +39,19 @@ function companies() {
 function discovery() {
   const R = L.run || {}, on = !!R.running, n = R.batch_size || 10;
   const box = (v, t, k = "") => `<div><div class="big ${k}">${v ?? "–"}</div><div class="small muted">${t}</div></div>`;
-  const filled = Math.min(R.shortlisted || 0, (R.batch || 1) * n) - ((R.batch || 1) - 1) * n;
+  const filled = (R.current || []).length;
+  const spent = (L.costs?.runs || []).find(r => r.run === R.run_id);
   const dots = (R.current || []).map(c => `<span class="badge ${c.state === "ICP-fit" ? "ok" : c.state === "waiting" ? "" : c.state === "rejected" || c.state === "drop" || c.state === "failed" ? "bad" : "warn"}" title="${esc(c.state)}">${esc(c.company)}${c.state !== "waiting" ? " · " + esc(c.state) : ""}</span>`).join(" ");
   const meter = `<div style="display:flex;gap:4px;margin:8px 0">${Array.from({ length: n }, (_, i) => `<div style="flex:1;height:10px;border-radius:3px;background:${i < (R.current || []).filter(c => c.state !== "waiting").length ? "var(--accent,#1f5c4a)" : i < Math.max(filled, 0) ? "#b9cfc6" : "#e6e2d8"}"></div>`).join("")}</div>`;
   return `<div class="row" style="justify-content:space-between;align-items:center">
       <div class="small">${on ? "<b>Running now</b> · " : R.finished ? "Last run " + ist(R.finished) + " · " : ""}${esc(R.step || "Not run since the server started.")}</div>
       <button class="btn primary" id="run-discovery" ${on ? "disabled" : ""}>${on ? "Running…" : "Run discovery now"}</button></div>
     <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(120px,1fr));margin-top:10px">
-      ${box(R.found, "new funding stories")}${box(R.passed, "passed Rubric 1")}
+      ${box(R.found, R.older ? `unread funding stories (${R.older} from older pages)` : "new funding stories")}${box(R.passed, "passed Rubric 1")}
       ${box(R.shortlisted != null ? `${R.shortlisted}` : null, `shortlisted (batches of ${n})`)}
       ${box(R.done != null ? `${R.done}/${R.total || 0}` : null, "researched")}
       ${box(R.icp_fit != null ? `${R.icp_fit}/${R.target || 5}` : null, "ICP-fit (target)", R.icp_fit ? "ok" : "")}
-      ${box(L.costs?.runs?.[0] && on ? "$" + L.costs.runs[0].usd.toFixed(3) : null, "this run's cost so far")}</div>
+      ${box(R.run_id ? "$" + (spent ? spent.usd : 0).toFixed(4) : null, "this run's cost")}</div>
     ${R.current?.length ? meter + `<div class="small" style="line-height:2">${dots}</div>` : ""}
     <p class="small muted">Feeds → Rubric 1 → shortlist of ${n} (newest funding first) → each company's own site → Evidence Map → Rubric 2 + 3. Nothing is sent.</p>`;
 }

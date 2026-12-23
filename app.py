@@ -128,7 +128,25 @@ RUN = {"running": False}  # the one pipeline run in progress (in memory; one use
 
 
 ICP_TARGET = int(os.getenv("ICP_TARGET", "5"))  # owner: at least 5 ICP-fit companies per run
+ARCHIVE_PAGES = int(os.getenv("ARCHIVE_PAGES", "6"))  # older feed pages one run may go back through
 MAX_RESEARCH = int(os.getenv("MAX_RESEARCH", "40"))  # the run's ceiling: companies researched, then stop
+
+
+def older_stories(store, log):
+    """Yield once per older feed read. The page reached is remembered, so the next run continues from there;
+    already-seen companies are skipped by discover(), so an overlap costs nothing."""
+    for _ in range(ARCHIVE_PAGES):
+        page = (store.get("meta", "archive") or {}).get("page", discovery.ARCHIVE_FROM)
+        urls = discovery.archive_feeds(page)
+        if not urls:
+            return
+        for url in urls:
+            RUN["step"] = f"New stories used up: reading older funding news ({domain_of(url)}, page {page})"
+            found = discovery.discover(store, [url], log=log)
+            RUN.update(found=RUN["found"] + len(found), older=RUN["older"] + len(found),
+                       passed=RUN["passed"] + sum(d.get("status") in ("shortlisted", "needs_website") for d in found))
+            yield url
+        store.put("meta", "archive", {"id": "archive", "page": page + 1})
 
 
 def run_pipeline(store, n=discovery.SHORTLIST, log=print, target=None, cap=None):
@@ -139,8 +157,9 @@ def run_pipeline(store, n=discovery.SHORTLIST, log=print, target=None, cap=None)
     started = now()
     RUN.update(running=True, step="Reading funding feeds and applying Rubric 1", done=0, total=0,
                started=started, finished=None, error=None, icp_fit=0, target=target, cap=cap,
-               shortlisted=0, batch=0, batch_size=n, passed=None, found=None)
-    costs.set_run("discovery-" + started, "Discovery run " + datetime.datetime.fromisoformat(started)
+               shortlisted=0, batch=0, batch_size=n, passed=None, found=None, current=[], older=0,
+               run_id="discovery-" + started)
+    costs.set_run(RUN["run_id"], "Discovery run " + datetime.datetime.fromisoformat(started)
                   .astimezone(datetime.timezone(datetime.timedelta(hours=5, minutes=30))).strftime("%d %b, %I:%M %p IST"))
     try:
         found = discovery.discover(store, log=log)
@@ -148,12 +167,20 @@ def run_pipeline(store, n=discovery.SHORTLIST, log=print, target=None, cap=None)
         RUN.update(found=len(found), hunter_left=budget["left"],
                    passed=sum(1 for d in found if d.get("status") in ("shortlisted", "needs_website")))
         done = fit = 0
+        older = older_stories(store, log)
         while fit < target and done < cap:
-            picks = discovery.shortlist(store, min(n, cap - done))
+            room = min(n, cap - done)
+            picks = discovery.shortlist(store, room)
+            while len(picks) < room:  # today's news is used up: go back through older funding stories
+                RUN.update(shortlisted=done + len(picks),
+                           current=[{"company": p["company"], "state": "waiting"} for p in picks])
+                if next(older, None) is None:
+                    break
+                picks = discovery.shortlist(store, room)
             if not picks:
                 break
             RUN["total"] = done + len(picks)
-            RUN.update(batch=RUN["batch"] + 1, shortlisted=RUN["shortlisted"] + len(picks),
+            RUN.update(batch=RUN["batch"] + 1, shortlisted=done + len(picks),
                        current=[{"company": p["company"], "state": "waiting"} for p in picks])
             for row in picks:
                 if fit >= target:

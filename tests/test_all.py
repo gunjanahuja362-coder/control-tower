@@ -935,6 +935,37 @@ class Tower(unittest.TestCase):
         finally:
             app.discovery.discover, app.discovery.shortlist, app.research = real
 
+    def test_run_goes_back_to_older_news(self):
+        """23 Dec: with every new story already seen, the run ended at 0. It now reads older feed pages."""
+        calls = []
+
+        def fake_discover(store, feed_urls=None, log=None):
+            if not feed_urls:
+                return []
+            calls.append(feed_urls[0])
+            row = {"id": f"o{len(calls)}", "company": f"Old{len(calls)}", "domain": f"o{len(calls)}.example",
+                   "status": "shortlisted"}
+            store.put("discovered", row["id"], row)
+            return [row]
+
+        def fake_research(store, domain, discovered=None, hunter_budget=None):
+            store.put("discovered", discovered, dict(store.get("discovered", discovered), status="scored", icp_fit=True))
+            return {"icp": {"fit": True}}, ""
+        for r in self.store.all("discovered"):
+            self.store.put("discovered", r["id"], dict(r, status="rejected"))
+        with mock.patch.object(app.discovery, "discover", fake_discover), \
+                mock.patch.object(app, "research", fake_research), mock.patch.dict(os.environ, {"FUNDING_FEEDS": ""}):
+            app.run_pipeline(self.store, n=10, log=lambda *a: None, target=5, cap=40)
+            self.assertIsNone(app.RUN["error"])
+            self.assertEqual((app.RUN["shortlisted"], app.RUN["older"], app.RUN["icp_fit"]), (10, 10, 5))
+            self.assertEqual(self.store.get("meta", "archive")["page"], 7)  # page 6 done, page 7 not finished
+            with mock.patch.object(app.discovery, "discover", lambda store, feed_urls=None, log=None: []):
+                for r in self.store.all("discovered"):
+                    self.store.put("discovered", r["id"], dict(r, status="scored"))
+                app.run_pipeline(self.store, n=10, log=lambda *a: None, target=5, cap=40)
+            self.assertFalse(app.RUN["running"])  # nothing anywhere: stops at the page limit
+            self.assertEqual(self.store.get("meta", "archive")["page"], 7 + app.ARCHIVE_PAGES)
+
     def test_hunter_climbs_the_ladder(self):
         """Site named a CTO without an address; Hunter has the Head of Security: Rubric 3 takes rung 1."""
         lead = {"domain": "acme.example", "band": "qualify", "icp": {"fit": True}, "flags": [],
