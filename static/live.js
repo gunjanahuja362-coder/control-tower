@@ -161,7 +161,8 @@ function render() {
   $("#env").innerHTML = `${g.connected ? badge("Gmail: " + (g.email || "connected"), "ok") : badge("Gmail not connected", "bad")}
     ${g.calendar ? badge("Calendar", "ok") : badge("Calendar off", "warn")} ${badge(L.hubspot ? "HubSpot" : "CRM: local", L.hubspot ? "ok" : "warn")}
     ${L.store?.store === "neon" ? badge("Neon DB", "ok") : badge("DB resets on deploy", "warn")}
-    ${L.user ? `<a class="small" href="/logout">Sign out</a>` : ""}`;
+    ${L.owner ? `<button id="share-link">Open on another laptop</button>` : ""}
+    ${L.user ? `<a class="small" href="/logout">${L.owner ? "Sign out" : "Leave"}</a>` : ""}`;
   $("#view").innerHTML = `<h1>Live</h1>
     <p class="sub">Updates every few seconds. Lab mode: every email goes to ${esc(L.test_inbox)}, with the company named in the body.
     ${L.poll.last_poll ? "Inbox checked " + ist(L.poll.last_poll) + "." : g.read ? "" : "Sign in with Google to let the agent read replies."}
@@ -211,5 +212,28 @@ document.addEventListener("pointerdown", async e => {
 document.addEventListener("click", async e => {
   const b = e.target.closest("button.resolve"); if (!b) return;
   try { await api("/api/resolve", { thread: b.dataset.id }); L = await api("/api/live"); render(); } catch (err) { toast(err.message, true); }
+});
+// Private no-password link. The dialog lives outside #view, so the 4 s redraw never touches it.
+document.addEventListener("pointerdown", e => {
+  if (!e.target.closest("#share-link")) return;
+  let d = $("#share-dialog");
+  if (!d) { d = document.createElement("dialog"); d.id = "share-dialog"; d.style.cssText = "max-width:520px;border:1px solid var(--line);border-radius:10px;padding:20px"; document.body.append(d); }
+  d.innerHTML = `<h2>Open on another laptop</h2>
+    <p>Makes a private link that opens this app with no password. It works for 7 days.</p>
+    <p class="small muted">Anyone who has the link can use the app as you: see the leads, approve emails (they go only to ${esc(L.test_inbox)}) and start runs. Making a new link stops the old one.</p>
+    <p><input id="share-url" readonly placeholder="Your link appears here" style="width:100%"></p>
+    <p class="row"><button class="primary" data-share="new">Make the link</button><button data-share="copy" disabled>Copy</button>
+    ${L.link_on ? `<button class="danger" data-share="off">Switch off the current link</button>` : ""}<button data-share="close">Close</button></p>`;
+  setTimeout(() => d.open || d.showModal(), 0);
+});
+document.addEventListener("click", async e => {
+  const b = e.target.closest("[data-share]"); if (!b) return;
+  const d = $("#share-dialog"), act = b.dataset.share, url = $("#share-url");
+  try {
+    if (act === "close") d.close();
+    if (act === "new") { b.disabled = true; url.value = (await api("/api/share", {})).url; url.select(); d.querySelector('[data-share="copy"]').disabled = false; b.disabled = false; b.textContent = "Make a new link"; }
+    if (act === "copy") { url.select(); await navigator.clipboard.writeText(url.value); b.textContent = "Copied"; }
+    if (act === "off") { await api("/api/share", { off: true }); d.close(); toast("The link is switched off."); }
+  } catch (err) { b.disabled = false; d.close(); toast(err.message, true); }
 });
 tick();

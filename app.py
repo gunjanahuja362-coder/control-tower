@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Sprinto Outbound Control Tower.  Run: python3 app.py   then open http://127.0.0.1:8000"""
+import hashlib
 import datetime
 import json
 import os
@@ -31,7 +32,7 @@ from core.scraper import domain_of  # noqa: E402
 from core.store import open_store  # noqa: E402
 
 PAGES = {"/", "/leads", "/review", "/memory", "/metrics", "/outcomes"}
-STATIC = {"/app.js": "text/javascript", "/app.css": "text/css", "/live.js": "text/javascript", "/evals.js": "text/javascript"}
+STATIC = {"/app.js": "text/javascript", "/app.css": "text/css", "/live.js": "text/javascript", "/evals.js": "text/javascript", "/open.js": "text/javascript"}
 EVALS = {"running": False, "error": None}
 
 
@@ -42,18 +43,46 @@ def run_evals(store):
     env = {k: v for k, v in os.environ.items()
            if k not in ("GMAIL_REFRESH_TOKEN", "HUBSPOT_TOKEN", "DATABASE_URL", "PGHOST", "PGPASSWORD", "GOOGLE_CLIENT_SECRET")}
     out = ROOT / "evals" / "results.json"
+    before = out.stat().st_mtime_ns if out.exists() else None
     try:
         p = subprocess.run([sys.executable, str(ROOT / "evals" / "run.py")], cwd=str(ROOT), env=env,
                            capture_output=True, text=True, timeout=900)
-        if not out.exists():
+        if not out.exists() or out.stat().st_mtime_ns == before:  # never pass an old report off as this run
             raise RuntimeError((p.stderr or p.stdout)[-300:])
         result = json.loads(out.read_text(encoding="utf-8"))
-        store.put("meta", "evals", dict(result, id="evals", source="run on this server"))
+        result = dict(result, id="evals", source="run on this server", commit=os.getenv("RENDER_GIT_COMMIT", ""))
+        store.put("meta", "evals", result)
+        EVALS["summary"] = evals_summary(result)
         EVALS["error"] = None
     except Exception as e:
         EVALS["error"] = f"{type(e).__name__}: {e}"[:300]
     finally:
         EVALS["running"] = False
+
+
+def evals_summary(r):
+    """Counts only: /healthz is public."""
+    return {"passed": sum(x["passed"] for x in r["results"]), "total": len(r["results"]),
+            "failed": [x["id"] for x in r["results"] if not x["passed"]], "at": r["at"],
+            "commit": (r.get("commit") or "")[:7]}
+
+
+def evals_after_update(store, commit, wait=45):
+    """Once per deployed version, by itself (owner's request, 23 Dec 2026). A restart or a wake-up of the
+    same version only reloads the saved result, so it costs nothing."""
+    import time
+    last = store.get("meta", "evals")
+    if last and last.get("results"):
+        EVALS["summary"] = evals_summary(last)
+    if not commit or (last or {}).get("commit") == commit:
+        return False
+    time.sleep(wait)  # let the first page load come first
+    with LOCK:
+        if EVALS["running"]:
+            return False
+        EVALS["running"] = True
+    run_evals(store)
+    return True
 
 
 def evals_state(store):
@@ -475,7 +504,19 @@ def allowed_email(email):
 
 
 SESSION_HOURS = 12
-PUBLIC = {"/healthz", "/login", "/auth/start", "/auth/callback", "/app.css"}
+PUBLIC = {"/healthz", "/login", "/auth/start", "/auth/callback", "/app.css", "/open", "/open.js", "/api/open"}
+LINK_DAYS = 7
+
+
+def key_hash(key):
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def live_link(store):
+    """The one private no-password link (owner's request, 23 Dec 2026), or None if off or expired.
+    Only the key's hash is stored; making a new link or turning it off ends every session opened with it."""
+    s = store.get("meta", "share")
+    return s if s and s.get("hash") and s["exp"] > datetime.datetime.now(datetime.timezone.utc).timestamp() else None
 LOGIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign in · Control Tower</title>
 <meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/app.css"></head>
 <body><main style="max-width:420px;margin:12vh auto;text-align:center">
@@ -519,9 +560,35 @@ def make_server(store, port=8000, host="127.0.0.1"):
         def user(self):
             sid = self.cookies().get("ct_session")
             s = store.get("sessions", sid) if sid and re.fullmatch(r"[\w-]{20,}", sid) else None
-            if s and s["exp"] > datetime.datetime.now(datetime.timezone.utc).timestamp() and allowed_email(s["email"]):
-                return s["email"]
-            return None
+            if not s or s["exp"] <= datetime.datetime.now(datetime.timezone.utc).timestamp():
+                return None
+            if s.get("link"):
+                share = live_link(store)
+                return "private link" if share and secrets.compare_digest(share["hash"], s["link"]) else None
+            return s["email"] if allowed_email(s["email"]) else None
+
+        def owner(self):
+            """Signed in with Google. A private-link visitor may use the app but not make or switch off links."""
+            return self.user() not in (None, "private link")
+
+        def share(self, path, body):
+            ts = datetime.datetime.now(datetime.timezone.utc).timestamp()
+            if path == "/api/open":
+                share, given = live_link(store), key_hash(str(body.get("key") or ""))
+                if not share or not secrets.compare_digest(share["hash"], given):
+                    raise Problem("This link has expired or was switched off. Ask the owner for a new one.", 403)
+                sid = secrets.token_urlsafe(32)
+                store.put("sessions", sid, {"id": sid, "email": "", "link": given, "exp": share["exp"]})
+                return self.reply(200, {"ok": True}, cookies=[self.cookie("ct_session", sid, int(share["exp"] - ts))])
+            if not self.owner():
+                raise Problem("Only the owner, signed in with Google, can manage the link.", 403)
+            if body.get("off"):
+                store.delete("meta", "share")
+                return self.reply(200, {"ok": True})
+            key, exp = secrets.token_urlsafe(32), ts + LINK_DAYS * 86400
+            store.put("meta", "share", {"id": "share", "hash": key_hash(key), "exp": exp})
+            base = f"{'https' if self.secure() else 'http'}://{self.headers.get('Host')}"
+            return self.reply(200, {"ok": True, "url": f"{base}/open#{key}", "days": LINK_DAYS})
 
         def secure(self):
             return (self.headers.get("X-Forwarded-Proto") == "https"
@@ -581,13 +648,15 @@ def make_server(store, port=8000, host="127.0.0.1"):
             return self.redirect("/live", [self.cookie("ct_session", sid, SESSION_HOURS * 3600),
                                            self.cookie("ct_state", "", 0)])
 
-        def reply(self, status, body, ctype="application/json"):
+        def reply(self, status, body, ctype="application/json", cookies=()):
             data = body if isinstance(body, bytes) else json.dumps(body).encode()
             self.send_response(status)
             self.send_header("Content-Type", ctype + "; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
             self.send_header("Cache-Control", "no-store")
+            for c in cookies:
+                self.send_header("Set-Cookie", c)
             self.end_headers()
             self.wfile.write(data)
 
@@ -599,19 +668,22 @@ def make_server(store, port=8000, host="127.0.0.1"):
         def do_GET(self):
             path = urllib.parse.urlsplit(self.path).path
             if path == "/healthz":  # Render's health check: no data, no auth
-                return self.reply(200, {"ok": True})
+                return self.reply(200, {"ok": True, "evals": EVALS.get("summary"), "evals_running": EVALS["running"]})
             if not self.gate(path):
                 return
             if path in ("/login", "/logout", "/auth/start", "/auth/callback"):
                 return self.auth(path)
             if path == "/live":
                 return self.reply(200, (ROOT / "static/live.html").read_bytes(), "text/html")
+            if path == "/open":
+                return self.reply(200, (ROOT / "static/open.html").read_bytes(), "text/html")
             if path == "/evals":
                 return self.reply(200, (ROOT / "static/evals.html").read_bytes(), "text/html")
             if path == "/api/evals":
                 return self.reply(200, evals_state(store))
             if path == "/api/live":
                 return self.reply(200, dict(runner.live(store), user=self.user(), auth=auth_on(), run=dict(RUN),
+                                            owner=self.owner(), link_on=bool(live_link(store)),
                                             costs=costs.summary(store.all("costs"))))
             if path in PAGES:
                 return self.reply(200, (ROOT / "static/index.html").read_bytes(), "text/html")
@@ -636,6 +708,8 @@ def make_server(store, port=8000, host="127.0.0.1"):
                 if length > 200_000:
                     raise Problem("Too large.", 413)
                 body = json.loads(self.rfile.read(length) or b"{}")
+                if self.path in ("/api/open", "/api/share"):
+                    return self.share(self.path, body)
                 self.reply(200, post(store, self.path, body))
             except Problem as e:
                 self.reply(e.status, {"error": str(e)})
@@ -660,6 +734,7 @@ if __name__ == "__main__":
         print(f"Exclusions: added {added} existing customers from data/public_customers.txt")
     google.STORE = store
     threading.Thread(target=runner.poller, args=(store,), daemon=True).start()
+    threading.Thread(target=evals_after_update, args=(store, os.getenv("RENDER_GIT_COMMIT", "")), daemon=True).start()
     port = int(os.getenv("PORT", "8000"))
     at = os.getenv("DAILY_RUN_AT", "08:00").strip()
     if re.fullmatch(r"\d{1,2}:\d{2}", at):

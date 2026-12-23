@@ -162,6 +162,67 @@ class Tower(unittest.TestCase):
             for k, v in old.items():
                 os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v)
 
+    def test_private_link(self):
+        """Owner (23 Dec): open on another laptop with no password. Only the owner makes or stops the link."""
+        def call(path, body=None, sid=None):
+            req = urllib.request.Request(self.base + path, headers={"Content-Type": "application/json"},
+                                         data=None if body is None else json.dumps(body).encode())
+            if sid:
+                req.add_header("Cookie", f"ct_session={sid}")
+            try:
+                with urllib.request.urlopen(req) as r:
+                    return r.status, r.headers, r.read()
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, e.headers, e.read()
+        env = {"GOOGLE_CLIENT_ID": "cid.apps.googleusercontent.com", "GOOGLE_CLIENT_SECRET": "x",
+               "ALLOWED_EMAILS": "owner@example.com", "AUTH": "on"}
+        with mock.patch.dict(os.environ, env):
+            owner = "o" * 40
+            self.store.put("sessions", owner, {"id": owner, "email": "owner@example.com", "exp": 4e9})
+            self.assertEqual(call("/api/share", {})[0], 401)                       # strangers cannot make one
+            for bad in ("", "guess", None):
+                self.assertEqual(call("/api/open", {"key": bad})[0], 403)          # no link exists yet
+            url = json.loads(call("/api/share", {}, owner)[2])["url"]
+            key = url.split("/open#")[1]
+            self.assertNotIn(key, json.dumps(self.store.all("meta")))              # only its hash is stored
+            self.assertEqual(call("/open")[0], 200)
+            self.assertEqual(call("/api/open", {"key": key + "x"})[0], 403)
+            code, headers, _ = call("/api/open", {"key": key})
+            self.assertEqual(code, 200)
+            self.assertIn("HttpOnly", headers["Set-Cookie"])
+            guest = headers["Set-Cookie"].split("ct_session=")[1].split(";")[0]
+            live = json.loads(call("/api/live", sid=guest)[2])
+            self.assertEqual((live["user"], live["owner"]), ("private link", False))
+            self.assertEqual(call("/api/share", {}, guest)[0], 403)                # a visitor cannot manage it
+            self.assertEqual(call("/api/share", {"off": True}, guest)[0], 403)
+            json.loads(call("/api/share", {}, owner)[2])                           # a new link ends the old one
+            self.assertEqual(call("/api/live", sid=guest)[0], 401)
+            self.assertEqual(call("/api/open", {"key": key})[0], 403)
+            key = json.loads(call("/api/share", {}, owner)[2])["url"].split("#")[1]
+            guest = call("/api/open", {"key": key})[1]["Set-Cookie"].split("ct_session=")[1].split(";")[0]
+            self.assertEqual(call("/api/live", sid=guest)[0], 200)
+            self.assertEqual(call("/api/share", {"off": True}, owner)[0], 200)     # switched off: out at once
+            self.assertEqual(call("/api/live", sid=guest)[0], 401)
+            key = json.loads(call("/api/share", {}, owner)[2])["url"].split("#")[1]
+            self.store.put("meta", "share", dict(self.store.get("meta", "share"), exp=1))
+            self.assertEqual(call("/api/open", {"key": key})[0], 403)              # expired
+
+    def test_evals_run_once_per_update(self):
+        ran = []
+
+        def fake(store):
+            ran.append(1)
+            store.put("meta", "evals", {"id": "evals", "commit": "abc", "at": "t",
+                                        "results": [{"id": "A", "passed": True}, {"id": "B", "passed": False}]})
+            app.EVALS["running"] = False
+        with mock.patch.object(app, "run_evals", fake), mock.patch.dict(app.EVALS, {"running": False}):
+            self.assertFalse(app.evals_after_update(self.store, "", wait=0))     # not on Render
+            self.assertTrue(app.evals_after_update(self.store, "abc", wait=0))
+            self.assertFalse(app.evals_after_update(self.store, "abc", wait=0))  # a wake-up: no second run
+            self.assertEqual(len(ran), 1)
+            self.assertEqual((app.EVALS["summary"]["passed"], app.EVALS["summary"]["failed"]), (1, ["B"]))
+
     def test_approved_email_becomes_agent_thread(self):
         os.environ.pop("ANTHROPIC_API_KEY", None)
         self.post("/api/decide", {"id": "finedge.example", "action": "approve", "confirm": True})

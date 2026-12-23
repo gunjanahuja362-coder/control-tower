@@ -61,7 +61,7 @@ Python standard library only, vanilla JS, no build step.
     core/google.py    Google sign-in, Gmail, Calendar
     core/runner.py    agent threads: Gmail polling, tools, CRM, live page data
     core/agent.py     Session 4 agent (state object, tools, retry table, reply reading)
-    tests/test_all.py 48 tests
+    tests/test_all.py 51 tests
     core/costs.py     cost meter: every Claude call (usage tokens x price) and Hunter lookup, grouped by run
     DEMO_SCRIPT.md    Demo Day: 90-second script, checklist, measured numbers, judge Q&A
     evals/            Session 5 eval table (cases.py), harness (run.py), REPORT.md, FINDINGS.md; /evals page
@@ -208,6 +208,18 @@ Source: Session 2 deck, slide "The Evidence Map - Sprinto", and the components m
   interested: a disagreement on the graph); the agent checked Calendar and offered 3 slots in the same
   thread in 31 s. "Thursday 24 Dec at 3:00 PM IST works" read as confirms_time: Calendar event booked
   with a Meet link and invite to TEST_INBOX, confirmation email sent, local CRM record written.
+
+## Older news, private link, automatic evals (23 Dec 2026, Demo Day)
+- A run skips every company already seen, so it ended 0/5 once the feeds were used up. app.py
+  `older_stories` now tops up the shortlist from older pages of the same feeds (discovery.ARCHIVE, page 6
+  on, ARCHIVE_PAGES=6 a run); the page reached is kept in meta/archive. Off when FUNDING_FEEDS is set.
+- Private no-password link (owner: "I don't need to enter password ... different laptop"): the owner, signed
+  in with Google, presses "Open on another laptop" on /live. /open#<key> gives a session for 7 days. Only
+  the key's hash is stored (meta/share); a new link or "Switch off" ends every link session at once. Link
+  visitors can use the whole app but cannot make or stop links. Google sign-in stays on for everyone else.
+- Evals run by themselves once per deployed version (evals_after_update, keyed on RENDER_GIT_COMMIT);
+  restarts and wake-ups do not repeat them. /healthz shows the counts and failed ids only. run_evals now
+  refuses to report an old results.json when the harness crashed.
 
 ## Shortlist counter and cost (23 Dec 2026, Session 5 notes)
 - /live panel 0 "Discovery run": Run discovery now button; new stories, passed Rubric 1, shortlisted
